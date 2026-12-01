@@ -181,13 +181,16 @@ gsync() {
 # Load plugins
 #
 
-# compinit -C loads ~/.zcompdump as it is and skips the scan of every fpath
+# compinit -C loads the dump as it is and skips the scan of every fpath
 # directory. The signature brings back what that scan is for: after a
 # completion directory changed (a file added or removed, a new NixOS
 # generation, another zsh version), the next shell runs the full compinit,
-# which rebuilds the dump when it is stale
+# which rebuilds the dump when it is stale. The dump is not ~/.zcompdump:
+# Ubuntu's /etc/zsh/zshrc runs compinit on that file before zinit adds its
+# completions to fpath, and zinit's commands rebuild it, so -C would load a
+# dump that the signature does not describe
 _zshrc_compinit() {
-  local dump=${ZDOTDIR:-$HOME}/.zcompdump
+  local dump=${ZDOTDIR:-$HOME}/.zcompdump-zshrc
   local -a dirs=( $^fpath(N-/:A) ) changed
   zmodload -F zsh/stat b:zstat && zstat -A changed -F '%s.%N' +ctime -- $dirs
   local signature="$ZSH_VERSION $dirs $changed"
