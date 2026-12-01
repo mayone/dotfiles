@@ -110,6 +110,15 @@ It links `ghostty/config.ghostty` to `~/.config/ghostty/config.ghostty`, and the
 
 The links point into the checkout that runs `ghostty/apply.sh`, so run it from the main checkout: it refuses to run from a worktree. On a branch without `ghostty/`, Ghostty starts with its defaults.
 
+### Pokémon background
+`ghostty/apply.sh` also runs `ghostty/pokemon_shader.py`, which makes Ghostty draw Pokémon behind the text. Each one walks to a random point and rests there, and the ones in a `fly` list also hover up and down. Text and cells with their own background color stay in front, and the animation runs only in the focused window.
+
+The script reads `ghostty/pokemon.toml`, downloads the sprites of its Pokémon from a pinned commit of [jakobhoeg/vscode-pokemon](https://github.com/jakobhoeg/vscode-pokemon) to `~/.cache/dotfiles/pokemon-sprites`, and writes one shader for each generation table to `~/.config/ghostty/shaders/pokemon-<table>.glsl`. `pokemon.glsl` in that directory is a link to one of them, and `config.ghostty` loads it. The sprites belong to Nintendo, Creatures, and GAME FREAK: they and the shaders that contain them stay out of this repo. The script needs Python 3.11 or later, and the network for a Pokémon that is not in the cache. When it fails, `ghostty/apply.sh` prints a warning and Ghostty stays as it was.
+
+Each shell that Ghostty starts points the link at another generation (`_zshrc_pokemon_shader` in `zsh/.zshrc`), so the next window, tab, or split shows other Pokémon. A shell in tmux or herdr does not change it. On Linux, a pane also reloads the shader when a split opens or closes next to it.
+
+To change the Pokémon, their size, opacity, or speed, edit `ghostty/pokemon.toml`, run `ghostty/apply.sh`, and reload the Ghostty config. To turn the background off, remove the `custom-shader` line from `ghostty/config.ghostty` and reload the config. In a window that stays open for several days the Pokémon move in visible steps, because Ghostty gives the shader the time as a 32-bit float: a new window moves smoothly again.
+
 ## Claude Code statusline
 `./install.sh` sets it up. On a machine that is already set up, run:
 ```console
