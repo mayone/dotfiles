@@ -20,9 +20,10 @@ speed = 24
 segment = 24
 
 # One table for each generation: zsh/.zshrc points Ghostty at another one for
-# each new window, tab, and split. A name is a directory under gen1 to gen5 in
-# https://github.com/jakobhoeg/vscode-pokemon/tree/main/media, and it can
-# repeat. `walk` Pokémon walk. `fly` Pokémon also hover up and down
+# each new window, tab, and split. `walk` Pokémon walk. `fly` Pokémon also
+# hover up and down. A name can repeat. It is a directory under gen1 to gen5 of
+# the commit that ghostty/pokemon_shader.py pins:
+# https://github.com/jakobhoeg/vscode-pokemon/tree/bc761cd4582d5d22072c42bd00f9f18900d464aa/media
 [gen1]
 walk = ["pikachu", "bulbasaur", "charmander", "squirtle", "eevee", "snorlax"]
 fly = ["butterfree", "pidgeot", "zubat"]
