@@ -182,11 +182,13 @@ gsync() {
 #
 
 # Fast-syntax-highlighting & autosuggestions. compinit runs without -C, so
-# ~/.zcompdump is rebuilt when completion files change (no global compinit)
-zinit wait lucid for \
+# ~/.zcompdump is rebuilt when completion files change (no global compinit).
+# light-mode: zinit's tracking of what a plugin defines took longer than
+# compinit and the three plugins together
+zinit wait lucid light-mode for \
   atinit"ZINIT[COMPINIT_OPTS]=-i; zpcompinit; zpcdreplay" \
     zdharma-continuum/fast-syntax-highlighting \
-  atload"!_zsh_autosuggest_start" \
+  atload"_zsh_autosuggest_start" \
     zsh-users/zsh-autosuggestions \
   blockf \
     zsh-users/zsh-completions
