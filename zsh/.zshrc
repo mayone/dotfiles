@@ -1,4 +1,15 @@
 #
+# Powerlevel10k instant prompt
+#
+
+# Shows the prompt from a cache while the rest of this file loads, so it stays
+# at the top. Code that asks for input in the terminal (a password, a y/n
+# question) must go above this block
+if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
+  source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
+fi
+
+#
 # Zinit (plugin manager)
 #
 
