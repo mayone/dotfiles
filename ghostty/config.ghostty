@@ -25,6 +25,13 @@ shell-integration-features = no-cursor,sudo,ssh-env
 window-inherit-working-directory = false
 tab-inherit-working-directory = false
 
+# Pokémon walk and fly behind the text. ghostty/apply.sh generates the shaders
+# from ghostty/pokemon.toml, and zsh/.zshrc points pokemon.glsl at another
+# generation for each new window, tab, and split. `?` skips the file while it
+# does not exist. The path starts at ~ because Ghostty resolves a relative
+# path into this repo
+custom-shader = ?~/.config/ghostty/shaders/pokemon.glsl
+
 # The font size of each OS. ghostty/apply.sh links only the file of this OS,
 # and Ghostty skips the other: `?` makes a file optional
 config-file = ?macos.ghostty

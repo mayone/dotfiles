@@ -17,6 +17,17 @@ main() {
   else
     link_config "$GHOSTTY_DIR/linux.ghostty" "$CONFIG_DIR/linux.ghostty"
   fi
+  generate_pokemon_shaders
+}
+
+generate_pokemon_shaders() {
+  if ! check_cmd python3; then
+    warn "Skipped the Pokémon shaders: python3 is missing, run mise/apply.sh first"
+    return 0
+  fi
+  if ! python3 "$GHOSTTY_DIR/pokemon_shader.py"; then
+    warn "Did not generate the Pokémon shaders: fix the error above and run ghostty/apply.sh again"
+  fi
 }
 
 move_legacy_config() {
