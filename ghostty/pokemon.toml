@@ -1,0 +1,45 @@
+# The Pokémon that walk and fly behind the text in Ghostty. ghostty/apply.sh
+# runs ghostty/pokemon_shader.py, which reads this file and writes one shader
+# for each table below to ~/.config/ghostty/shaders. After a change, run
+# ghostty/apply.sh again and reload the Ghostty config.
+
+# Screen pixels for each sprite pixel: at 3, a sprite of 32 pixels is 96 wide.
+# A whole number keeps the pixels sharp
+scale = 3
+
+# How much of a sprite covers the background: 1 is the full color
+opacity = 0.6
+
+# Sprite pixels that a walking Pokémon moves each second. A flying one moves
+# 1.5 times as fast
+speed = 24
+
+# Seconds from the start of one walk to the start of the next. Each Pokémon
+# varies it between 0.75 and 1.25 times: it walks to a random point, then
+# rests there for the remainder
+segment = 24
+
+# One table for each generation: zsh/.zshrc points Ghostty at another one for
+# each new window, tab, and split. A name is a directory under gen1 to gen5 in
+# https://github.com/jakobhoeg/vscode-pokemon/tree/main/media, and it can
+# repeat. `walk` Pokémon walk. `fly` Pokémon also hover up and down
+[gen1]
+walk = ["pikachu", "bulbasaur", "charmander", "squirtle", "eevee", "snorlax"]
+fly = ["butterfree", "pidgeot", "zubat"]
+
+[gen2]
+walk = ["chikorita", "cyndaquil", "totodile", "pichu", "togepi", "wooper"]
+fly = ["hoothoot", "crobat", "lugia"]
+
+[gen3]
+walk = ["treecko", "torchic", "mudkip", "skitty", "spheal", "wynaut"]
+fly = ["swablu", "taillow", "rayquaza"]
+
+[gen4]
+walk = ["turtwig", "chimchar", "piplup", "bidoof", "shinx", "munchlax"]
+fly = ["starly", "drifloon", "togekiss"]
+
+# The source has 69 of the gen5 Pokémon, without the three starters
+[gen5]
+walk = ["axew", "zorua", "minccino", "cubchoo", "scraggy", "audino"]
+fly = ["woobat", "ducklett", "emolga"]

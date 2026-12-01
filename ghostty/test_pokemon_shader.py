@@ -1,5 +1,7 @@
 import struct
+import tempfile
 import unittest
+from pathlib import Path
 
 import pokemon_shader
 from pokemon_shader import ShaderError
@@ -371,6 +373,127 @@ class PackFramesTest(unittest.TestCase):
         second = (0,) * 8 + (15,) + (0,) * 7
 
         self.assertEqual(pokemon_shader.pack_frames([first, second]), [0x1, 0x0, 0x0, 0xF])
+
+
+class LoadConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def load(self, text):
+        path = self.directory / "pokemon.toml"
+        path.write_text(text, encoding="utf-8")
+        return pokemon_shader.load_config(path)
+
+    # Equivalence Class: every setting and two generation tables — the values, and the tables in file order
+    def test_settings_and_generations_load_in_file_order(self):
+        config = self.load(
+            'scale = 2\nopacity = 0.5\nspeed = 30\nsegment = 12.5\n\n'
+            '[kanto]\nwalk = ["pikachu", "eevee"]\nfly = ["zubat"]\n\n'
+            '[johto]\nwalk = ["pichu"]\n'
+        )
+
+        self.assertEqual(
+            config,
+            pokemon_shader.Config(
+                scale=2.0,
+                opacity=0.5,
+                speed=30.0,
+                segment=12.5,
+                groups=(
+                    pokemon_shader.Group("kanto", ("pikachu", "eevee"), ("zubat",)),
+                    pokemon_shader.Group("johto", ("pichu",), ()),
+                ),
+            ),
+        )
+
+    # Equivalence Class: no settings — scale 3, opacity 0.6, speed 24, segment 24
+    def test_missing_settings_take_the_defaults(self):
+        config = self.load('[kanto]\nfly = ["zubat"]\n')
+
+        self.assertEqual((config.scale, config.opacity, config.speed, config.segment), (3.0, 0.6, 24.0, 24.0))
+        self.assertEqual(config.groups, (pokemon_shader.Group("kanto", (), ("zubat",)),))
+
+    # Equivalence Class: names with uppercase letters, digits, and underscores — accepted
+    def test_names_of_the_sprite_source_are_accepted(self):
+        config = self.load('[gen-4_a]\nwalk = ["mimeJr", "nidoran_female", "porygon2"]\n')
+
+        self.assertEqual(config.groups[0].name, "gen-4_a")
+        self.assertEqual(config.groups[0].walk, ("mimeJr", "nidoran_female", "porygon2"))
+
+    # Equivalence Class: opacity of exactly 1 — accepted
+    def test_full_opacity_is_accepted(self):
+        self.assertEqual(self.load('opacity = 1\n[kanto]\nwalk = ["pikachu"]\n').opacity, 1.0)
+
+    # Equivalence Class: an unknown top-level key — ShaderError that names the key
+    def test_unknown_setting_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "scael"):
+            self.load('scael = 2\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: an unknown key in a generation table — ShaderError that names the key
+    def test_unknown_generation_key_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "swim"):
+            self.load('[kanto]\nwalk = ["pikachu"]\nswim = ["magikarp"]\n')
+
+    # Equivalence Class: no generation table — ShaderError
+    def test_config_without_generations_is_rejected(self):
+        with self.assertRaises(ShaderError):
+            self.load("scale = 2\n")
+
+    # Equivalence Class: a generation without any Pokémon — ShaderError that names the generation
+    def test_empty_generation_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "kanto"):
+            self.load("[kanto]\nwalk = []\nfly = []\n")
+
+    # Equivalence Class: a Pokémon name with other characters — ShaderError that names the entry
+    def test_unsafe_pokemon_name_is_rejected(self):
+        for name in ("../etc", "mr mime", ""):
+            with self.subTest(name=name), self.assertRaisesRegex(ShaderError, "walk"):
+                self.load(f'[kanto]\nwalk = ["{name}"]\n')
+
+    # Equivalence Class: a list entry that is not a string, or a value that is not a list — ShaderError
+    def test_malformed_pokemon_list_is_rejected(self):
+        for value in ("[1]", '"pikachu"'):
+            with self.subTest(value=value), self.assertRaisesRegex(ShaderError, "walk"):
+                self.load(f"[kanto]\nwalk = {value}\n")
+
+    # Equivalence Class: a generation name that cannot be part of a file name — ShaderError
+    def test_unsafe_generation_name_is_rejected(self):
+        for name in ("gen 1", "../x", "a.b"):
+            with self.subTest(name=name), self.assertRaises(ShaderError):
+                self.load(f'["{name}"]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: a setting that is zero, negative, or not finite — ShaderError that names the setting
+    def test_setting_that_is_not_positive_is_rejected(self):
+        for value in ("0", "-1", "inf", "nan"):
+            with self.subTest(value=value), self.assertRaisesRegex(ShaderError, "speed"):
+                self.load(f'speed = {value}\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: a setting that is not a number — ShaderError that names the setting
+    def test_setting_of_another_type_is_rejected(self):
+        for value in ("true", '"3"'):
+            with self.subTest(value=value), self.assertRaisesRegex(ShaderError, "scale"):
+                self.load(f'scale = {value}\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: opacity above 1 — ShaderError that names the setting
+    def test_opacity_above_one_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "opacity"):
+            self.load('opacity = 1.5\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: text that is not TOML — ShaderError that names the file
+    def test_invalid_toml_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "pokemon.toml"):
+            self.load("scale = \n")
+
+    # Equivalence Class: a file that does not exist — ShaderError that names the file
+    def test_missing_file_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "missing.toml"):
+            pokemon_shader.load_config(self.directory / "missing.toml")
+
+    # Equivalence Class: the pokemon.toml of this repository — loads with at least one generation
+    def test_repository_config_loads(self):
+        config = pokemon_shader.load_config(Path(__file__).with_name("pokemon.toml"))
+
+        self.assertTrue(config.groups)
 
 
 if __name__ == "__main__":

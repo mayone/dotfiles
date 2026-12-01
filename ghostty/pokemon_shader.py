@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
+import re
 import struct
+import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 MAX_SIDE = 96
 MAX_COLORS = 15
+DEFAULT_SETTINGS = {"scale": 3.0, "opacity": 0.6, "speed": 24.0, "segment": 24.0}
+POKEMON_NAME = re.compile(r"[A-Za-z0-9_]+")
+GROUP_NAME = re.compile(r"[A-Za-z0-9_-]+")
 
 Color = tuple[int, int, int]
 Pixel = Color | None
@@ -52,6 +58,69 @@ def pack_frames(frames: Iterable[Sequence[int]]) -> list[int]:
                 word |= value << (4 * offset)
             words.append(word)
     return words
+
+
+@dataclass(frozen=True)
+class Group:
+    name: str
+    walk: tuple[str, ...]
+    fly: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Config:
+    scale: float
+    opacity: float
+    speed: float
+    segment: float
+    groups: tuple[Group, ...]
+
+
+def load_config(path: Path) -> Config:
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+        return _parse_config(raw)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ShaderError) as error:
+        raise ShaderError(f"{path}: {error}") from error
+
+
+def _parse_config(raw: dict) -> Config:
+    settings = dict(DEFAULT_SETTINGS)
+    groups = []
+    for key, value in raw.items():
+        if isinstance(value, dict):
+            groups.append(_parse_group(key, value))
+        elif key in settings:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
+                raise ShaderError(f"{key} must be a number above 0")
+            settings[key] = float(value)
+        else:
+            raise ShaderError(f"unknown setting {key!r}")
+    if settings["opacity"] > 1:
+        raise ShaderError("opacity must be 1 or less")
+    if not groups:
+        raise ShaderError("no generation table")
+    return Config(**settings, groups=tuple(groups))
+
+
+def _parse_group(name: str, table: dict) -> Group:
+    if not GROUP_NAME.fullmatch(name):
+        raise ShaderError(f"generation name {name!r} can have letters, digits, underscores, and hyphens only")
+    lists: dict[str, tuple[str, ...]] = {"walk": (), "fly": ()}
+    for key, value in table.items():
+        if key not in lists:
+            raise ShaderError(f"[{name}]: unknown key {key!r}")
+        if not isinstance(value, list):
+            raise ShaderError(f"[{name}]: {key} must be a list of Pokémon names")
+        for item in value:
+            if not isinstance(item, str) or not POKEMON_NAME.fullmatch(item):
+                raise ShaderError(
+                    f"[{name}]: {key} has {item!r}, and a Pokémon name has letters, digits, and underscores only"
+                )
+        lists[key] = tuple(value)
+    if not lists["walk"] and not lists["fly"]:
+        raise ShaderError(f"[{name}]: no Pokémon")
+    return Group(name, lists["walk"], lists["fly"])
 
 
 def decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
