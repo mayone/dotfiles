@@ -110,6 +110,17 @@ It links `ghostty/config.ghostty` to `~/.config/ghostty/config.ghostty`, and the
 
 The links point into the checkout that runs `ghostty/apply.sh`, so run it from the main checkout: it refuses to run from a worktree. On a branch without `ghostty/`, Ghostty starts with its defaults.
 
+### Pokémon background
+`ghostty/apply.sh` also runs `ghostty/pokemon_shader.py`, which makes Ghostty draw Pokémon behind the text. Each one walks to a random point and rests there, and the ones in a `fly` list also hover up and down. Text and cells with their own background color stay in front, and the animation runs only in the focused window. A Pokémon color that would make the default text hard to read behind it gets darker, so that the text keeps a contrast of 3 to 1.
+
+The script reads `ghostty/pokemon.toml`, downloads the sprites of its Pokémon from a pinned commit of [jakobhoeg/vscode-pokemon](https://github.com/jakobhoeg/vscode-pokemon) to `~/.cache/dotfiles/pokemon-sprites`, and writes one shader for each generation table to `~/.config/ghostty/shaders/pokemon-<table>.glsl`. `pokemon.glsl` in that directory is a link to one of them, and `config.ghostty` loads it. The sprites belong to Nintendo, Creatures, and GAME FREAK: they and the shaders that contain them stay out of this repo. The script needs Python 3.11 or later, and the network for a Pokémon that is not in the cache. When it fails, `ghostty/apply.sh` prints a warning and Ghostty stays as it was. The shaders need Ghostty 1.3 or later: an older Ghostty does not compile them and shows no Pokémon.
+
+Each shell that Ghostty starts points the link at another generation (`_zshrc_pokemon_shader` in `zsh/.zshrc`), so the next window, tab, or split shows other Pokémon. A shell in tmux or herdr does not change it. On Linux, a pane also reloads the shader when a split opens or closes next to it.
+
+To change the Pokémon, their size, opacity, speed, or the contrast of the text, edit `ghostty/pokemon.toml`, run `ghostty/apply.sh`, and reload the Ghostty config or open a new window. Run `ghostty/apply.sh` also after a change of `alpha-blending` in the Ghostty config, because the script writes the shaders for the color space that is set when it runs. To turn the background off, remove the `custom-shader` line from `ghostty/config.ghostty` and reload the config. In a window that stays open for several days the Pokémon move in visible steps, because Ghostty gives the shader the time as a 32-bit float: a new window moves smoothly again.
+
+`python3 -m unittest discover -s ghostty -p 'test_*.py'` runs the tests of the script. With `glslangValidator` on the `PATH`, one of them also compiles a shader.
+
 ## Claude Code statusline
 `./install.sh` sets it up. On a machine that is already set up, run:
 ```console
