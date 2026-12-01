@@ -19,7 +19,7 @@ from pathlib import Path
 MAX_SIDE = 96
 MAX_FRAMES = 64
 MAX_COLORS = 15
-DEFAULT_SETTINGS = {"scale": 3.0, "opacity": 0.6, "speed": 24.0, "segment": 24.0}
+DEFAULT_SETTINGS = {"scale": 3.0, "opacity": 0.6, "speed": 24.0, "segment": 24.0, "contrast": 3.0}
 POKEMON_NAME = re.compile(r"[A-Za-z0-9_]+")
 GENERATION_NAME = re.compile(r"[A-Za-z0-9_-]+")
 GHOSTTY_APP = "/Applications/Ghostty.app/Contents/MacOS/ghostty"
@@ -64,6 +64,7 @@ class Config:
     opacity: float
     speed: float
     segment: float
+    contrast: float
     generations: tuple[Generation, ...]
 
 
@@ -89,6 +90,8 @@ def _parse_config(raw: dict) -> Config:
             raise ShaderError(f"unknown setting {key!r}")
     if settings["opacity"] > 1:
         raise ShaderError("opacity must be 1 or less")
+    if settings["contrast"] < 1:
+        raise ShaderError("contrast must be 1 or more")
     if not generations:
         raise ShaderError("no generation table")
     return Config(**settings, generations=tuple(generations))
@@ -386,6 +389,7 @@ const float SCALE = {scale};
 const float OPACITY = {opacity};
 const float SPEED = {speed};
 const float SEGMENT = {segment};
+const float MIN_TEXT_CONTRAST = {contrast};
 const bool LINEAR = {linear};
 const bool Y_DOWN = {y_down};
 
@@ -445,6 +449,21 @@ vec3 toEncoded(vec3 color) {{
     return mix(color * 12.92, 1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), color));
 }}
 
+float luminance(vec3 linearColor) {{
+    return dot(linearColor, vec3(0.2126, 0.7152, 0.0722));
+}}
+
+// Darken a color behind text, and keep its hue, until the default text has a
+// contrast of MIN_TEXT_CONTRAST against it. In a light theme the text is
+// darker than the background, and the color stays as it is.
+vec3 keepTextReadable(vec3 linearColor) {{
+    float text = luminance(toLinear(iForegroundColor));
+    if (text <= luminance(toLinear(iBackgroundColor))) return linearColor;
+    float brightest = max((text + 0.05) / MIN_TEXT_CONTRAST - 0.05, 0.0);
+    float backdrop = luminance(linearColor);
+    return backdrop > brightest ? linearColor * (brightest / backdrop) : linearColor;
+}}
+
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
     vec4 terminal = texture(iChannel0, fragCoord / iResolution.xy);
     fragColor = terminal;
@@ -485,8 +504,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
         uint index = paletteIndex(species, frame, x, y);
         if (index == 0u) continue;
 
-        vec3 blended = mix(shown, PAL[species * 16 + int(index)], OPACITY * onBackground);
-        fragColor.rgb = LINEAR ? toLinear(blended) : blended;
+        vec3 blended = keepTextReadable(toLinear(mix(shown, PAL[species * 16 + int(index)], OPACITY * onBackground)));
+        fragColor.rgb = LINEAR ? blended : toEncoded(blended);
     }}
 }}
 """
@@ -516,6 +535,7 @@ def render_shader(
         opacity=repr(config.opacity),
         speed=repr(config.speed),
         segment=repr(config.segment),
+        contrast=repr(config.contrast),
         linear=str(platform.linear).lower(),
         y_down=str(platform.y_down).lower(),
         species_of=_glsl_list(names.index(name) for name in sprites),

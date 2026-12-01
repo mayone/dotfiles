@@ -10,6 +10,12 @@ scale = 3
 # How much of a sprite covers the background: 1 is the full color
 opacity = 0.6
 
+# The lowest contrast between the default text and a Pokémon behind it, as a
+# WCAG contrast ratio. A sprite color that is too bright for it gets darker.
+# 3 keeps the text readable, and 1 lets a sprite be as bright as the text. A
+# light theme, with text darker than the background, keeps all colors
+contrast = 3
+
 # Sprite pixels that a walking Pokémon moves each second. A flying one moves
 # 1.5 times as fast
 speed = 24

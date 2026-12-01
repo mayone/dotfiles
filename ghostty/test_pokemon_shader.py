@@ -479,7 +479,7 @@ class LoadConfigTest(unittest.TestCase):
     # Equivalence Class: every setting and two generation tables — the values, and the tables in file order
     def test_settings_and_generations_load_in_file_order(self):
         config = self.load(
-            'scale = 2\nopacity = 0.5\nspeed = 30\nsegment = 12.5\n\n'
+            'scale = 2\nopacity = 0.5\nspeed = 30\nsegment = 12.5\ncontrast = 4.5\n\n'
             '[kanto]\nwalk = ["pikachu", "eevee"]\nfly = ["zubat"]\n\n'
             '[johto]\nwalk = ["pichu"]\n'
         )
@@ -491,6 +491,7 @@ class LoadConfigTest(unittest.TestCase):
                 opacity=0.5,
                 speed=30.0,
                 segment=12.5,
+                contrast=4.5,
                 generations=(
                     pokemon_shader.Generation("kanto", ("pikachu", "eevee"), ("zubat",)),
                     pokemon_shader.Generation("johto", ("pichu",), ()),
@@ -498,11 +499,14 @@ class LoadConfigTest(unittest.TestCase):
             ),
         )
 
-    # Equivalence Class: no settings — scale 3, opacity 0.6, speed 24, segment 24
+    # Equivalence Class: no settings — scale 3, opacity 0.6, speed 24, segment 24, contrast 3
     def test_missing_settings_take_the_defaults(self):
         config = self.load('[kanto]\nfly = ["zubat"]\n')
 
-        self.assertEqual((config.scale, config.opacity, config.speed, config.segment), (3.0, 0.6, 24.0, 24.0))
+        self.assertEqual(
+            (config.scale, config.opacity, config.speed, config.segment, config.contrast),
+            (3.0, 0.6, 24.0, 24.0, 3.0),
+        )
         self.assertEqual(config.generations, (pokemon_shader.Generation("kanto", (), ("zubat",)),))
 
     # Equivalence Class: names with uppercase letters, digits, and underscores — accepted
@@ -515,6 +519,10 @@ class LoadConfigTest(unittest.TestCase):
     # Equivalence Class: opacity of exactly 1 — accepted
     def test_full_opacity_is_accepted(self):
         self.assertEqual(self.load('opacity = 1\n[kanto]\nwalk = ["pikachu"]\n').opacity, 1.0)
+
+    # Equivalence Class: contrast of exactly 1, the lowest contrast ratio — accepted
+    def test_contrast_of_one_is_accepted(self):
+        self.assertEqual(self.load('contrast = 1\n[kanto]\nwalk = ["pikachu"]\n').contrast, 1.0)
 
     # Equivalence Class: an unknown top-level key — ShaderError that names the key
     def test_unknown_setting_is_rejected(self):
@@ -570,6 +578,11 @@ class LoadConfigTest(unittest.TestCase):
     def test_opacity_above_one_is_rejected(self):
         with self.assertRaisesRegex(ShaderError, "opacity"):
             self.load('opacity = 1.5\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: contrast below 1, which no two colors have — ShaderError that names the setting
+    def test_contrast_below_one_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "contrast"):
+            self.load('contrast = 0.5\n[kanto]\nwalk = ["pikachu"]\n')
 
     # Equivalence Class: text that is not TOML — ShaderError that names the file
     def test_invalid_toml_is_rejected(self):
@@ -830,13 +843,14 @@ TINY = pokemon_shader.Species(
 )
 LARGE = pokemon_shader.Species(side=16, walk=((0,) * 256,), idle=((0,) * 256,), palette=(WHITE,))
 SPECIES = {"tiny": TINY, "large": LARGE}
-SETTINGS = pokemon_shader.Config(scale=2.0, opacity=0.5, speed=30.0, segment=12.5, generations=())
+SETTINGS = pokemon_shader.Config(scale=2.0, opacity=0.5, speed=30.0, segment=12.5, contrast=4.5, generations=())
 LINUX = pokemon_shader.Platform(linear=True, y_down=False)
 MACOS = pokemon_shader.Platform(linear=False, y_down=True)
 UNIFORMS = """#version 430 core
 uniform vec3 iResolution;
 uniform float iTime;
 uniform vec3 iBackgroundColor;
+uniform vec3 iForegroundColor;
 uniform sampler2D iChannel0;
 out vec4 color;
 void mainImage(out vec4 fragColor, in vec2 fragCoord);
@@ -880,6 +894,7 @@ class RenderShaderTest(unittest.TestCase):
         self.assertEqual(float(constant(shader, "OPACITY")), 0.5)
         self.assertEqual(float(constant(shader, "SPEED")), 30.0)
         self.assertEqual(float(constant(shader, "SEGMENT")), 12.5)
+        self.assertEqual(float(constant(shader, "MIN_TEXT_CONTRAST")), 4.5)
         self.assertEqual(constant(shader, "LINEAR"), "true")
         self.assertEqual(constant(shader, "Y_DOWN"), "false")
 
