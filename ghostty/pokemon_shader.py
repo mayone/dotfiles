@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
+import os
 import re
 import shutil
 import struct
 import subprocess
+import tempfile
 import tomllib
-from collections.abc import Iterable, Sequence
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +18,14 @@ DEFAULT_SETTINGS = {"scale": 3.0, "opacity": 0.6, "speed": 24.0, "segment": 24.0
 POKEMON_NAME = re.compile(r"[A-Za-z0-9_]+")
 GROUP_NAME = re.compile(r"[A-Za-z0-9_-]+")
 GHOSTTY_APP = "/Applications/Ghostty.app/Contents/MacOS/ghostty"
+SOURCE_COMMIT = "bc761cd4582d5d22072c42bd00f9f18900d464aa"
+SOURCE_URL = (
+    "https://raw.githubusercontent.com/jakobhoeg/vscode-pokemon/"
+    f"{SOURCE_COMMIT}/media/{{folder}}/{{name}}/default_{{kind}}_8fps.gif"
+)
+SOURCE_PAGE = "https://github.com/jakobhoeg/vscode-pokemon/tree/main/media"
+SOURCE_FOLDERS = ("gen1", "gen2", "gen3", "gen4", "gen5")
+MAX_DOWNLOAD_BYTES = 1 << 20
 
 Color = tuple[int, int, int]
 Pixel = Color | None
@@ -152,6 +164,51 @@ def read_ghostty_config(executables: Sequence[str] | None = None) -> str | None:
         if result.returncode == 0:
             return result.stdout
     return None
+
+
+def fetch_sprites(name: str, cache_dir: Path, download: Callable[[str], bytes | None]) -> tuple[bytes, bytes]:
+    walk_path = cache_dir / f"{name}_walk.gif"
+    idle_path = cache_dir / f"{name}_idle.gif"
+    if walk_path.is_file() and idle_path.is_file():
+        return walk_path.read_bytes(), idle_path.read_bytes()
+    for folder in SOURCE_FOLDERS:
+        walk = download(SOURCE_URL.format(folder=folder, name=name, kind="walk"))
+        if walk is None:
+            continue
+        idle = download(SOURCE_URL.format(folder=folder, name=name, kind="idle"))
+        if idle is None:
+            raise ShaderError(f"{name}: the sprite source has a walk sprite but no idle sprite")
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        write_atomically(walk_path, walk)
+        write_atomically(idle_path, idle)
+        return walk, idle
+    raise ShaderError(f"{name}: not in the sprite source, see the names at {SOURCE_PAGE}")
+
+
+def download(url: str) -> bytes | None:
+    try:
+        with urllib.request.urlopen(url, timeout=20) as response:
+            data = response.read(MAX_DOWNLOAD_BYTES + 1)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise ShaderError(f"cannot download {url}: HTTP {error.code}") from error
+    except OSError as error:
+        raise ShaderError(f"cannot download {url}: {error}") from error
+    if len(data) > MAX_DOWNLOAD_BYTES:
+        raise ShaderError(f"cannot download {url}: more than {MAX_DOWNLOAD_BYTES} bytes")
+    return data
+
+
+def write_atomically(path: Path, data: bytes) -> None:
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(data)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 def decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:

@@ -1,5 +1,7 @@
+import http.server
 import struct
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -568,6 +570,143 @@ class ReadGhosttyConfigTest(unittest.TestCase):
     # Equivalence Class: no executable at all — None
     def test_no_executable_gives_none(self):
         self.assertIsNone(pokemon_shader.read_ghostty_config([]))
+
+
+SOURCE = "https://raw.githubusercontent.com/jakobhoeg/vscode-pokemon/bc761cd4582d5d22072c42bd00f9f18900d464aa/media"
+
+
+def source_url(folder, name, kind):
+    return f"{SOURCE}/{folder}/{name}/default_{kind}_8fps.gif"
+
+
+class FetchSpritesTest(unittest.TestCase):
+    def setUp(self):
+        self.cache = Path(self.enterContext(tempfile.TemporaryDirectory())) / "cache"
+        self.requested = []
+
+    def downloader(self, files):
+        def download(url):
+            self.requested.append(url)
+            return files.get(url)
+
+        return download
+
+    # Equivalence Class: both sprites in the cache — returned without a download
+    def test_cached_sprites_need_no_download(self):
+        self.cache.mkdir()
+        (self.cache / "pikachu_walk.gif").write_bytes(b"walk")
+        (self.cache / "pikachu_idle.gif").write_bytes(b"idle")
+
+        sprites = pokemon_shader.fetch_sprites("pikachu", self.cache, self.downloader({}))
+
+        self.assertEqual(sprites, (b"walk", b"idle"))
+        self.assertEqual(self.requested, [])
+
+    # Equivalence Class: a Pokémon in the second source folder — downloaded from that folder and saved in the cache
+    def test_sprites_come_from_the_first_folder_that_has_the_pokemon(self):
+        files = {source_url("gen2", "pichu", "walk"): b"walk", source_url("gen2", "pichu", "idle"): b"idle"}
+
+        sprites = pokemon_shader.fetch_sprites("pichu", self.cache, self.downloader(files))
+
+        self.assertEqual(sprites, (b"walk", b"idle"))
+        self.assertEqual(
+            self.requested,
+            [source_url("gen1", "pichu", "walk"), source_url("gen2", "pichu", "walk"), source_url("gen2", "pichu", "idle")],
+        )
+        self.assertEqual((self.cache / "pichu_walk.gif").read_bytes(), b"walk")
+        self.assertEqual((self.cache / "pichu_idle.gif").read_bytes(), b"idle")
+
+    # Equivalence Class: a cache with only the walk sprite — both sprites come from the source again
+    def test_half_a_cache_is_downloaded_again(self):
+        self.cache.mkdir()
+        (self.cache / "pichu_walk.gif").write_bytes(b"stale")
+        files = {source_url("gen1", "pichu", "walk"): b"walk", source_url("gen1", "pichu", "idle"): b"idle"}
+
+        sprites = pokemon_shader.fetch_sprites("pichu", self.cache, self.downloader(files))
+
+        self.assertEqual(sprites, (b"walk", b"idle"))
+        self.assertEqual((self.cache / "pichu_walk.gif").read_bytes(), b"walk")
+
+    # Equivalence Class: a Pokémon in no source folder — ShaderError that names it, after one try for each folder
+    def test_unknown_pokemon_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "missingno"):
+            pokemon_shader.fetch_sprites("missingno", self.cache, self.downloader({}))
+
+        self.assertEqual(
+            self.requested,
+            [source_url(folder, "missingno", "walk") for folder in ("gen1", "gen2", "gen3", "gen4", "gen5")],
+        )
+
+    # Equivalence Class: a walk sprite without its idle sprite — ShaderError that names the Pokémon, nothing cached
+    def test_walk_without_idle_is_rejected(self):
+        files = {source_url("gen1", "pikachu", "walk"): b"walk"}
+
+        with self.assertRaisesRegex(ShaderError, "pikachu"):
+            pokemon_shader.fetch_sprites("pikachu", self.cache, self.downloader(files))
+
+        self.assertFalse((self.cache / "pikachu_walk.gif").exists())
+
+    # Equivalence Class: a download that fails on the second sprite — the error reaches the caller, nothing cached
+    def test_download_failure_leaves_no_partial_cache(self):
+        def download(url):
+            if "idle" in url:
+                raise ShaderError("offline")
+            return b"walk"
+
+        with self.assertRaisesRegex(ShaderError, "offline"):
+            pokemon_shader.fetch_sprites("pikachu", self.cache, download)
+
+        self.assertFalse((self.cache / "pikachu_walk.gif").exists())
+
+
+class DownloadTest(unittest.TestCase):
+    def setUp(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/sprite.gif":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"GIF89a-bytes")
+                elif self.path == "/large.gif":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(bytes((1 << 20) + 1))
+                else:
+                    self.send_error(404 if self.path == "/missing.gif" else 500)
+
+            def log_message(self, *arguments):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    # Equivalence Class: a file that the server has — its bytes
+    def test_existing_file_is_returned(self):
+        self.assertEqual(pokemon_shader.download(f"{self.base}/sprite.gif"), b"GIF89a-bytes")
+
+    # Equivalence Class: HTTP 404 — None
+    def test_missing_file_gives_none(self):
+        self.assertIsNone(pokemon_shader.download(f"{self.base}/missing.gif"))
+
+    # Equivalence Class: another HTTP error — ShaderError that names the URL
+    def test_server_error_is_reported(self):
+        with self.assertRaisesRegex(ShaderError, "broken.gif"):
+            pokemon_shader.download(f"{self.base}/broken.gif")
+
+    # Equivalence Class: a response above one mebibyte — ShaderError
+    def test_oversized_file_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "large.gif"):
+            pokemon_shader.download(f"{self.base}/large.gif")
+
+    # Equivalence Class: a server that does not answer — ShaderError that names the URL
+    def test_unreachable_server_is_reported(self):
+        with self.assertRaisesRegex(ShaderError, "127.0.0.1:1/sprite.gif"):
+            pokemon_shader.download("http://127.0.0.1:1/sprite.gif")
 
 
 if __name__ == "__main__":
