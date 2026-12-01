@@ -1,5 +1,8 @@
 import http.server
+import re
+import shutil
 import struct
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -707,6 +710,132 @@ class DownloadTest(unittest.TestCase):
     def test_unreachable_server_is_reported(self):
         with self.assertRaisesRegex(ShaderError, "127.0.0.1:1/sprite.gif"):
             pokemon_shader.download("http://127.0.0.1:1/sprite.gif")
+
+
+TINY = pokemon_shader.Species(
+    side=8,
+    walk=((1, 2, 3, 4, 5, 6, 7, 8) + (0,) * 56,),
+    idle=((0,) * 64, (15,) + (0,) * 63),
+    palette=(RED, GREEN, BLUE),
+)
+LARGE = pokemon_shader.Species(side=16, walk=((0,) * 256,), idle=((0,) * 256,), palette=(WHITE,))
+SPECIES = {"tiny": TINY, "large": LARGE}
+SETTINGS = pokemon_shader.Config(scale=2.0, opacity=0.5, speed=30.0, segment=12.5, groups=())
+LINUX = pokemon_shader.Platform(linear=True, y_down=False)
+MACOS = pokemon_shader.Platform(linear=False, y_down=True)
+UNIFORMS = """#version 430 core
+uniform vec3 iResolution;
+uniform float iTime;
+uniform vec3 iBackgroundColor;
+uniform sampler2D iChannel0;
+out vec4 color;
+void mainImage(out vec4 fragColor, in vec2 fragCoord);
+void main() { mainImage(color, gl_FragCoord.xy); }
+"""
+
+
+def render(walk, fly, platform=LINUX):
+    return pokemon_shader.render_shader(pokemon_shader.Group("kanto", walk, fly), SPECIES, SETTINGS, platform)
+
+
+def constant(shader, name):
+    return re.search(rf"^const \w+ {name} = ([^;]+);$", shader, re.M).group(1)
+
+
+def array(shader, name):
+    return re.search(rf"^const \w+ {name}\[[^\]]*\] = \w+\[[^\]]*\]\((.*?)\);$", shader, re.M | re.S).group(1)
+
+
+def integers(shader, name):
+    return [int(value) for value in re.findall(r"(?<![A-Za-z\d])-?\d+", array(shader, name))]
+
+
+def words(shader):
+    return [int(value, 16) for value in re.findall(r"0x([0-9A-Fa-f]+)u", array(shader, "PIX"))]
+
+
+def colors(shader):
+    return [
+        tuple(round(float(part) * 255) for part in match)
+        for match in re.findall(r"vec3\(([\d.]+), ([\d.]+), ([\d.]+)\)", array(shader, "PAL"))
+    ]
+
+
+class RenderShaderTest(unittest.TestCase):
+    # Equivalence Class: settings on Linux — the settings as constants, linear colors, Y axis up
+    def test_settings_and_linux_platform_become_constants(self):
+        shader = render(("tiny",), ())
+
+        self.assertEqual(float(constant(shader, "SCALE")), 2.0)
+        self.assertEqual(float(constant(shader, "OPACITY")), 0.5)
+        self.assertEqual(float(constant(shader, "SPEED")), 30.0)
+        self.assertEqual(float(constant(shader, "SEGMENT")), 12.5)
+        self.assertEqual(constant(shader, "LINEAR"), "true")
+        self.assertEqual(constant(shader, "Y_DOWN"), "false")
+
+    # Equivalence Class: macOS — native colors, Y axis down
+    def test_macos_platform_becomes_constants(self):
+        shader = render(("tiny",), (), MACOS)
+
+        self.assertEqual(constant(shader, "LINEAR"), "false")
+        self.assertEqual(constant(shader, "Y_DOWN"), "true")
+
+    # Equivalence Class: a Pokémon listed more than once — one sprite for each entry, one set of pixels for each name
+    def test_repeated_pokemon_share_their_pixels(self):
+        shader = render(("tiny", "large", "tiny"), ("large",))
+
+        self.assertEqual(constant(shader, "COUNT"), "4")
+        self.assertEqual(constant(shader, "SPECIES"), "2")
+        self.assertEqual(integers(shader, "SPECIES_OF"), [0, 1, 0, 1])
+        self.assertEqual(len(words(shader)), 24 + 64)
+
+    # Equivalence Class: walk and fly lists — the walkers come first and WALKERS counts them
+    def test_walkers_come_before_flyers(self):
+        self.assertEqual(constant(render(("tiny", "large", "tiny"), ("large",)), "WALKERS"), "3")
+        self.assertEqual(constant(render((), ("tiny",)), "WALKERS"), "0")
+        self.assertEqual(constant(render(("tiny",), ()), "WALKERS"), "1")
+
+    # Equivalence Class: sprites of different sizes — each has its side and the position of its first word
+    def test_each_species_has_its_side_and_word_offset(self):
+        shader = render(("tiny", "large"), ())
+
+        self.assertEqual(integers(shader, "SHAPE"), [8, 0, 16, 24])
+
+    # Equivalence Class: walk and idle frames — walk frames first, each animation with its first frame and count
+    def test_each_species_has_its_frame_ranges(self):
+        shader = render(("tiny", "large"), ())
+
+        self.assertEqual(integers(shader, "ANIM"), [0, 1, 1, 2, 0, 1, 1, 1])
+
+    # Equivalence Class: pixels — packed words of each frame, walk before idle, species in list order
+    def test_pixels_are_packed_in_frame_order(self):
+        packed = words(render(("tiny", "large"), ()))
+
+        self.assertEqual(packed[0], 0x87654321)
+        self.assertEqual(packed[1:16], [0] * 15)
+        self.assertEqual(packed[16], 0xF)
+        self.assertEqual(packed[17:], [0] * 71)
+
+    # Equivalence Class: palettes — sixteen entries for each species, entry 0 unused, then the colors
+    def test_each_species_has_sixteen_palette_entries(self):
+        palette = colors(render(("tiny", "large"), ()))
+
+        self.assertEqual(len(palette), 32)
+        self.assertEqual(palette[1:4], [RED, GREEN, BLUE])
+        self.assertEqual(palette[17], WHITE)
+
+    # Equivalence Class: a rendered shader with the uniforms of Ghostty — it compiles as GLSL 4.30
+    @unittest.skipUnless(shutil.which("glslangValidator"), "glslangValidator is not installed")
+    def test_shader_compiles(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for platform in (LINUX, MACOS):
+            with self.subTest(platform=platform):
+                source = directory / "pokemon.frag"
+                source.write_text(UNIFORMS + render(("tiny", "large", "tiny"), ("large",), platform))
+
+                result = subprocess.run(["glslangValidator", str(source)], capture_output=True, text=True)
+
+                self.assertEqual(result.returncode, 0, result.stdout)
 
 
 if __name__ == "__main__":
