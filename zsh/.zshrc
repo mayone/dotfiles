@@ -26,6 +26,10 @@ if [[ ! -d $ZINIT_HOME/.git ]]; then
 fi
 source "${ZINIT_HOME}/zinit.zsh"
 
+# Options for the compinit that zinit's own commands run, such as creinstall
+# and cuninstall: -i skips insecure directories instead of asking about them
+ZINIT[COMPINIT_OPTS]=-i
+
 autoload -Uz _zinit
 (( ${+_comps} )) && _comps[zinit]=_zinit
 
