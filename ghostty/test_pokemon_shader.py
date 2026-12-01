@@ -491,9 +491,9 @@ class LoadConfigTest(unittest.TestCase):
                 opacity=0.5,
                 speed=30.0,
                 segment=12.5,
-                groups=(
-                    pokemon_shader.Group("kanto", ("pikachu", "eevee"), ("zubat",)),
-                    pokemon_shader.Group("johto", ("pichu",), ()),
+                generations=(
+                    pokemon_shader.Generation("kanto", ("pikachu", "eevee"), ("zubat",)),
+                    pokemon_shader.Generation("johto", ("pichu",), ()),
                 ),
             ),
         )
@@ -503,14 +503,14 @@ class LoadConfigTest(unittest.TestCase):
         config = self.load('[kanto]\nfly = ["zubat"]\n')
 
         self.assertEqual((config.scale, config.opacity, config.speed, config.segment), (3.0, 0.6, 24.0, 24.0))
-        self.assertEqual(config.groups, (pokemon_shader.Group("kanto", (), ("zubat",)),))
+        self.assertEqual(config.generations, (pokemon_shader.Generation("kanto", (), ("zubat",)),))
 
     # Equivalence Class: names with uppercase letters, digits, and underscores — accepted
     def test_names_of_the_sprite_source_are_accepted(self):
         config = self.load('[gen-4_a]\nwalk = ["mimeJr", "nidoran_female", "porygon2"]\n')
 
-        self.assertEqual(config.groups[0].name, "gen-4_a")
-        self.assertEqual(config.groups[0].walk, ("mimeJr", "nidoran_female", "porygon2"))
+        self.assertEqual(config.generations[0].name, "gen-4_a")
+        self.assertEqual(config.generations[0].walk, ("mimeJr", "nidoran_female", "porygon2"))
 
     # Equivalence Class: opacity of exactly 1 — accepted
     def test_full_opacity_is_accepted(self):
@@ -585,7 +585,7 @@ class LoadConfigTest(unittest.TestCase):
     def test_repository_config_loads(self):
         config = pokemon_shader.load_config(Path(__file__).with_name("pokemon.toml"))
 
-        self.assertTrue(config.groups)
+        self.assertTrue(config.generations)
 
 
 class DetectPlatformTest(unittest.TestCase):
@@ -830,7 +830,7 @@ TINY = pokemon_shader.Species(
 )
 LARGE = pokemon_shader.Species(side=16, walk=((0,) * 256,), idle=((0,) * 256,), palette=(WHITE,))
 SPECIES = {"tiny": TINY, "large": LARGE}
-SETTINGS = pokemon_shader.Config(scale=2.0, opacity=0.5, speed=30.0, segment=12.5, groups=())
+SETTINGS = pokemon_shader.Config(scale=2.0, opacity=0.5, speed=30.0, segment=12.5, generations=())
 LINUX = pokemon_shader.Platform(linear=True, y_down=False)
 MACOS = pokemon_shader.Platform(linear=False, y_down=True)
 UNIFORMS = """#version 430 core
@@ -845,7 +845,7 @@ void main() { mainImage(color, gl_FragCoord.xy); }
 
 
 def render(walk, fly, platform=LINUX):
-    return pokemon_shader.render_shader(pokemon_shader.Group("kanto", walk, fly), SPECIES, SETTINGS, platform)
+    return pokemon_shader.render_shader(pokemon_shader.Generation("kanto", walk, fly), SPECIES, SETTINGS, platform)
 
 
 def constant(shader, name):
@@ -894,7 +894,7 @@ class RenderShaderTest(unittest.TestCase):
     def test_repeated_pokemon_share_their_pixels(self):
         shader = render(("tiny", "large", "tiny"), ("large",))
 
-        self.assertEqual(constant(shader, "COUNT"), "4")
+        self.assertEqual(constant(shader, "SPRITES"), "4")
         self.assertEqual(constant(shader, "SPECIES"), "2")
         self.assertEqual(integers(shader, "SPECIES_OF"), [0, 1, 0, 1])
         self.assertEqual(len(words(shader)), 24 + 64)
@@ -909,13 +909,15 @@ class RenderShaderTest(unittest.TestCase):
     def test_each_species_has_its_side_and_word_offset(self):
         shader = render(("tiny", "large"), ())
 
-        self.assertEqual(integers(shader, "SHAPE"), [8, 0, 16, 24])
+        self.assertEqual(integers(shader, "SIDE"), [8, 16])
+        self.assertEqual(integers(shader, "FIRST_WORD"), [0, 24])
 
-    # Equivalence Class: walk and idle frames — walk frames first, each animation with its first frame and count
+    # Equivalence Class: walk and idle frames — each species has the count of its walk frames and of its idle frames
     def test_each_species_has_its_frame_ranges(self):
         shader = render(("tiny", "large"), ())
 
-        self.assertEqual(integers(shader, "ANIM"), [0, 1, 1, 2, 0, 1, 1, 1])
+        self.assertEqual(integers(shader, "WALK_FRAMES"), [1, 1])
+        self.assertEqual(integers(shader, "IDLE_FRAMES"), [2, 1])
 
     # Equivalence Class: pixels — packed words of each frame, walk before idle, species in list order
     def test_pixels_are_packed_in_frame_order(self):
@@ -1039,9 +1041,10 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 0)
         kanto = (self.out / "pokemon-kanto.glsl").read_text()
         johto = (self.out / "pokemon-johto.glsl").read_text()
-        self.assertEqual((constant(kanto, "COUNT"), constant(kanto, "WALKERS")), ("2", "1"))
-        self.assertEqual(integers(kanto, "SHAPE"), [8, 0, 16, 16])
-        self.assertEqual((constant(johto, "COUNT"), constant(johto, "SPECIES")), ("2", "1"))
+        self.assertEqual((constant(kanto, "SPRITES"), constant(kanto, "WALKERS")), ("2", "1"))
+        self.assertEqual(integers(kanto, "SIDE"), [8, 16])
+        self.assertEqual(integers(kanto, "FIRST_WORD"), [0, 16])
+        self.assertEqual((constant(johto, "SPRITES"), constant(johto, "SPECIES")), ("2", "1"))
         self.assertEqual((self.out / "pokemon.glsl").read_text(), kanto)
 
     # Equivalence Class: a Ghostty config dump with native blending — the shaders use native colors
@@ -1073,12 +1076,13 @@ class MainTest(unittest.TestCase):
 
         self.assertEqual(code, 0)
 
-    # Equivalence Class: a Pokémon that the source does not have — exit 1, its name on stderr, nothing written
+    # Equivalence Class: a Pokémon that the source does not have — exit 1, its name and the pinned source on stderr, nothing written
     def test_unknown_pokemon_fails_without_output(self):
         code, stderr = self.run_main('[kanto]\nwalk = ["pikachu", "missingno"]\n')
 
         self.assertEqual(code, 1)
         self.assertIn("missingno", stderr)
+        self.assertIn("tree/bc761cd4582d5d22072c42bd00f9f18900d464aa/media", stderr)
         self.assertFalse(self.out.exists())
 
     # Equivalence Class: a failure after an earlier run — exit 1 and the earlier shaders stay as they were

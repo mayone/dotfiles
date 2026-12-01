@@ -21,17 +21,27 @@ MAX_FRAMES = 64
 MAX_COLORS = 15
 DEFAULT_SETTINGS = {"scale": 3.0, "opacity": 0.6, "speed": 24.0, "segment": 24.0}
 POKEMON_NAME = re.compile(r"[A-Za-z0-9_]+")
-GROUP_NAME = re.compile(r"[A-Za-z0-9_-]+")
+GENERATION_NAME = re.compile(r"[A-Za-z0-9_-]+")
 GHOSTTY_APP = "/Applications/Ghostty.app/Contents/MacOS/ghostty"
 SOURCE_COMMIT = "bc761cd4582d5d22072c42bd00f9f18900d464aa"
 SOURCE_URL = (
     "https://raw.githubusercontent.com/jakobhoeg/vscode-pokemon/"
     f"{SOURCE_COMMIT}/media/{{folder}}/{{name}}/default_{{kind}}_8fps.gif"
 )
-SOURCE_PAGE = "https://github.com/jakobhoeg/vscode-pokemon/tree/main/media"
+SOURCE_PAGE = f"https://github.com/jakobhoeg/vscode-pokemon/tree/{SOURCE_COMMIT}/media"
 SOURCE_FOLDERS = ("gen1", "gen2", "gen3", "gen4", "gen5")
 MAX_DOWNLOAD_BYTES = 1 << 20
 DOWNLOAD_WORKERS = 8
+GIF_SIGNATURES = (b"GIF87a", b"GIF89a")
+GIF_EXTENSION = 0x21
+GIF_GRAPHIC_CONTROL = 0xF9
+GIF_IMAGE = 0x2C
+GIF_TRAILER = 0x3B
+GIF_COLOR_TABLE_FLAG = 0x80
+GIF_INTERLACE_FLAG = 0x40
+GIF_TRANSPARENCY_FLAG = 0x01
+GIF_DISPOSE_TO_BACKGROUND = 2
+GIF_DISPOSE_TO_PREVIOUS = 3
 
 Color = tuple[int, int, int]
 Pixel = Color | None
@@ -42,7 +52,7 @@ class ShaderError(Exception):
 
 
 @dataclass(frozen=True)
-class Group:
+class Generation:
     name: str
     walk: tuple[str, ...]
     fly: tuple[str, ...]
@@ -54,7 +64,7 @@ class Config:
     opacity: float
     speed: float
     segment: float
-    groups: tuple[Group, ...]
+    generations: tuple[Generation, ...]
 
 
 def load_config(path: Path) -> Config:
@@ -67,10 +77,10 @@ def load_config(path: Path) -> Config:
 
 def _parse_config(raw: dict) -> Config:
     settings = dict(DEFAULT_SETTINGS)
-    groups = []
+    generations = []
     for key, value in raw.items():
         if isinstance(value, dict):
-            groups.append(_parse_group(key, value))
+            generations.append(_parse_generation(key, value))
         elif key in settings:
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
                 raise ShaderError(f"{key} must be a number above 0")
@@ -79,13 +89,13 @@ def _parse_config(raw: dict) -> Config:
             raise ShaderError(f"unknown setting {key!r}")
     if settings["opacity"] > 1:
         raise ShaderError("opacity must be 1 or less")
-    if not groups:
+    if not generations:
         raise ShaderError("no generation table")
-    return Config(**settings, groups=tuple(groups))
+    return Config(**settings, generations=tuple(generations))
 
 
-def _parse_group(name: str, table: dict) -> Group:
-    if not GROUP_NAME.fullmatch(name):
+def _parse_generation(name: str, table: dict) -> Generation:
+    if not GENERATION_NAME.fullmatch(name):
         raise ShaderError(f"generation name {name!r} can have letters, digits, underscores, and hyphens only")
     lists: dict[str, tuple[str, ...]] = {"walk": (), "fly": ()}
     for key, value in table.items():
@@ -101,7 +111,7 @@ def _parse_group(name: str, table: dict) -> Group:
         lists[key] = tuple(value)
     if not lists["walk"] and not lists["fly"]:
         raise ShaderError(f"[{name}]: no Pokémon")
-    return Group(name, lists["walk"], lists["fly"])
+    return Generation(name, lists["walk"], lists["fly"])
 
 
 @dataclass(frozen=True)
@@ -191,15 +201,15 @@ def decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
 
 
 def _decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
-    if data[:6] not in (b"GIF87a", b"GIF89a"):
+    if data[:6] not in GIF_SIGNATURES:
         raise ShaderError("not a GIF file")
     width, height, flags = struct.unpack_from("<HHB", data, 6)
     if width != height or width % 8 or not 0 < width <= MAX_SIDE:
         raise ShaderError(f"unsupported sprite size {width}x{height}")
     position = 13
     global_table = None
-    if flags & 0x80:
-        size = 3 << ((flags & 7) + 1)
+    if flags & GIF_COLOR_TABLE_FLAG:
+        size = _color_table_bytes(flags)
         global_table = data[position:position + size]
         position += size
 
@@ -210,29 +220,29 @@ def _decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
     while True:
         block = data[position]
         position += 1
-        if block == 0x3B:
+        if block == GIF_TRAILER:
             break
-        if block == 0x21:
+        if block == GIF_EXTENSION:
             label = data[position]
             body, position = _sub_blocks(data, position + 1)
-            if label == 0xF9:
-                disposal = (body[0] >> 2) & 7
-                transparent = body[3] if body[0] & 1 else None
+            if label == GIF_GRAPHIC_CONTROL:
+                disposal = (body[0] >> 2) & 0x07
+                transparent = body[3] if body[0] & GIF_TRANSPARENCY_FLAG else None
             continue
-        if block != 0x2C:
+        if block != GIF_IMAGE:
             raise ShaderError("corrupt GIF file")
         if len(frames) == MAX_FRAMES:
             raise ShaderError(f"more than {MAX_FRAMES} frames")
 
         left, top, frame_width, frame_height, frame_flags = struct.unpack_from("<HHHHB", data, position)
         position += 9
-        if frame_flags & 0x40:
+        if frame_flags & GIF_INTERLACE_FLAG:
             raise ShaderError("interlaced GIF frames are not supported")
         if left + frame_width > width or top + frame_height > width:
             raise ShaderError("GIF frame outside the canvas")
         table = global_table
-        if frame_flags & 0x80:
-            size = 3 << ((frame_flags & 7) + 1)
+        if frame_flags & GIF_COLOR_TABLE_FLAG:
+            size = _color_table_bytes(frame_flags)
             table = data[position:position + size]
             position += size
         if table is None:
@@ -243,14 +253,14 @@ def _decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
         if len(indexes) < frame_width * frame_height:
             raise ShaderError("truncated GIF image data")
 
-        before = list(canvas) if disposal == 3 else None
+        before = list(canvas) if disposal == GIF_DISPOSE_TO_PREVIOUS else None
         for row in range(frame_height):
             for column in range(frame_width):
                 index = indexes[row * frame_width + column]
                 if index != transparent:
                     canvas[(top + row) * width + left + column] = _color(table, index)
         frames.append(tuple(canvas))
-        if disposal == 2:
+        if disposal == GIF_DISPOSE_TO_BACKGROUND:
             for row in range(top, top + frame_height):
                 start = row * width + left
                 canvas[start:start + frame_width] = [None] * frame_width
@@ -262,6 +272,11 @@ def _decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
     if not frames:
         raise ShaderError("GIF file without frames")
     return width, frames
+
+
+def _color_table_bytes(flags: int) -> int:
+    colors = 2 << (flags & 0x07)
+    return 3 * colors
 
 
 def _sub_blocks(data: bytes, position: int) -> tuple[bytes, int]:
@@ -365,27 +380,31 @@ def pack_frames(frames: Iterable[Sequence[int]]) -> list[int]:
 
 SHADER_TEMPLATE = """// Generated by ghostty/pokemon_shader.py from ghostty/pokemon.toml. Do not edit.
 const int SPECIES = {species};
-const int COUNT = {count};
+const int SPRITES = {sprites};
 const int WALKERS = {walkers};
 const float SCALE = {scale};
 const float OPACITY = {opacity};
 const float SPEED = {speed};
 const float SEGMENT = {segment};
-const float FRAMES_PER_SECOND = 8.0;
-const float FLY_SPEED = 1.5;
-const float HOVER = 2.0;
 const bool LINEAR = {linear};
 const bool Y_DOWN = {y_down};
 
-const int SPECIES_OF[COUNT] = int[COUNT]({species_of});
+const float FRAMES_PER_SECOND = 8.0;
+const float FLY_SPEED_FACTOR = 1.5;
+const float HOVER_AMPLITUDE = 2.0;
+const float HOVER_RATE = 2.4;
+const float HOVER_PHASE = 1.7;
+const float SHORTEST_SEGMENT_FACTOR = 0.75;
+const float SEGMENT_FACTOR_SPREAD = 0.5;
+const float LONGEST_WALK_SHARE = 0.9;
+const float BACKGROUND_MATCH = 0.02;
+const float BACKGROUND_MISMATCH = 0.08;
 
-const ivec2 SHAPE[SPECIES] = ivec2[SPECIES](
-{shape}
-);
-
-const ivec4 ANIM[SPECIES] = ivec4[SPECIES](
-{anim}
-);
+const int SPECIES_OF[SPRITES] = int[SPRITES]({species_of});
+const int SIDE[SPECIES] = int[SPECIES]({sides});
+const int FIRST_WORD[SPECIES] = int[SPECIES]({first_words});
+const int WALK_FRAMES[SPECIES] = int[SPECIES]({walk_frames});
+const int IDLE_FRAMES[SPECIES] = int[SPECIES]({idle_frames});
 
 const vec3 PAL[SPECIES * 16] = vec3[SPECIES * 16](
 {palette}
@@ -395,14 +414,14 @@ const uint PIX[{words}] = uint[{words}](
 {pixels}
 );
 
-uint hash(uint value) {{
+uint pcgHash(uint value) {{
     uint state = value * 747796405u + 2891336453u;
     uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
     return (word >> 22u) ^ word;
 }}
 
 float random(uint seed) {{
-    return float(hash(seed) >> 8u) * (1.0 / 16777216.0);
+    return float(pcgHash(seed) >> 8u) * (1.0 / 16777216.0);
 }}
 
 vec2 waypoint(uint sprite, uint leg, vec2 range) {{
@@ -410,9 +429,10 @@ vec2 waypoint(uint sprite, uint leg, vec2 range) {{
     return vec2(random(seed), random(seed ^ 0xC2B2AE35u)) * range;
 }}
 
-uint texel(ivec2 shape, int frame, int x, int y) {{
-    int pixel = (frame * shape.x + y) * shape.x + x;
-    return (PIX[shape.y + (pixel >> 3)] >> uint((pixel & 7) * 4)) & 15u;
+uint paletteIndex(int species, int frame, int x, int y) {{
+    int side = SIDE[species];
+    int pixel = (frame * side + y) * side + x;
+    return (PIX[FIRST_WORD[species] + (pixel >> 3)] >> uint((pixel & 7) * 4)) & 15u;
 }}
 
 vec3 toLinear(vec3 color) {{
@@ -430,40 +450,39 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
     fragColor = terminal;
 
     vec3 shown = LINEAR ? toEncoded(terminal.rgb) : terminal.rgb;
-    float onBackground = 1.0 - smoothstep(0.02, 0.08, distance(shown, iBackgroundColor));
+    float distanceFromBackground = distance(shown, iBackgroundColor);
+    float onBackground = 1.0 - smoothstep(BACKGROUND_MATCH, BACKGROUND_MISMATCH, distanceFromBackground);
     if (onBackground <= 0.0) return;
 
-    for (int sprite = 0; sprite < COUNT; sprite++) {{
+    for (int sprite = 0; sprite < SPRITES; sprite++) {{
         uint id = uint(sprite);
         bool flies = sprite >= WALKERS;
         int species = SPECIES_OF[sprite];
-        ivec2 shape = SHAPE[species];
-        float side = float(shape.x);
-        vec2 range = max(iResolution.xy - vec2(side * SCALE), vec2(1.0));
+        int side = SIDE[species];
+        vec2 range = max(iResolution.xy - vec2(float(side) * SCALE), vec2(1.0));
 
-        float segment = SEGMENT * (0.75 + 0.5 * random(id * 31u + 7u));
+        float segment = SEGMENT * (SHORTEST_SEGMENT_FACTOR + SEGMENT_FACTOR_SPREAD * random(id * 31u + 7u));
         float legs = iTime / segment + random(id * 17u + 3u);
         float leg = floor(legs);
         float progress = legs - leg;
         vec2 from = waypoint(id, uint(leg), range);
         vec2 to = waypoint(id, uint(leg) + 1u, range);
-        float speed = SPEED * SCALE * (flies ? FLY_SPEED : 1.0);
-        float moving = min(distance(from, to) / (speed * segment), 0.9);
-        vec2 position = mix(from, to, clamp(progress / max(moving, 0.0001), 0.0, 1.0));
-        if (flies) position.y += sin(iTime * 2.4 + float(sprite) * 1.7) * HOVER * SCALE;
+        float speed = SPEED * SCALE * (flies ? FLY_SPEED_FACTOR : 1.0);
+        float walkShare = min(distance(from, to) / (speed * segment), LONGEST_WALK_SHARE);
+        vec2 position = mix(from, to, clamp(progress / max(walkShare, 0.0001), 0.0, 1.0));
+        if (flies) position.y += sin(iTime * HOVER_RATE + float(sprite) * HOVER_PHASE) * HOVER_AMPLITUDE * SCALE;
 
         vec2 local = (fragCoord - floor(position)) / SCALE;
-        if (local.x < 0.0 || local.y < 0.0 || local.x >= side || local.y >= side) continue;
+        if (local.x < 0.0 || local.y < 0.0 || local.x >= float(side) || local.y >= float(side)) continue;
 
-        bool walks = progress < moving;
-        ivec4 anim = ANIM[species];
-        int first = walks ? anim.x : anim.z;
-        int count = walks ? anim.y : anim.w;
-        int frame = first + int(mod(floor(iTime * FRAMES_PER_SECOND), float(count)));
+        bool walks = progress < walkShare;
+        int firstFrame = walks ? 0 : WALK_FRAMES[species];
+        int frameCount = walks ? WALK_FRAMES[species] : IDLE_FRAMES[species];
+        int frame = firstFrame + int(floor(iTime * FRAMES_PER_SECOND)) % frameCount;
         int x = int(local.x);
-        int y = Y_DOWN ? int(local.y) : shape.x - 1 - int(local.y);
-        if (walks && to.x < from.x) x = shape.x - 1 - x;
-        uint index = texel(shape, frame, x, y);
+        int y = Y_DOWN ? int(local.y) : side - 1 - int(local.y);
+        if (walks && to.x < from.x) x = side - 1 - x;
+        uint index = paletteIndex(species, frame, x, y);
         if (index == 0u) continue;
 
         vec3 blended = mix(shown, PAL[species * 16 + int(index)], OPACITY * onBackground);
@@ -473,17 +492,17 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
 """
 
 
-def render_shader(group: Group, species: Mapping[str, Species], config: Config, platform: Platform) -> str:
-    sprites = group.walk + group.fly
+def render_shader(
+    generation: Generation, species: Mapping[str, Species], config: Config, platform: Platform
+) -> str:
+    sprites = generation.walk + generation.fly
     names = list(dict.fromkeys(sprites))
-    shapes = []
-    animations = []
+    first_words = []
     palette = []
     words: list[int] = []
     for name in names:
         entry = species[name]
-        shapes.append(f"    ivec2({entry.side}, {len(words)})")
-        animations.append(f"    ivec4(0, {len(entry.walk)}, {len(entry.walk)}, {len(entry.idle)})")
+        first_words.append(len(words))
         unused = [(0, 0, 0)] * (MAX_COLORS - len(entry.palette))
         for color in ((0, 0, 0), *entry.palette, *unused):
             palette.append("    vec3({:.4f}, {:.4f}, {:.4f})".format(*(part / 255 for part in color)))
@@ -491,21 +510,27 @@ def render_shader(group: Group, species: Mapping[str, Species], config: Config, 
     rows = [", ".join(f"0x{word:08X}u" for word in words[start:start + 8]) for start in range(0, len(words), 8)]
     return SHADER_TEMPLATE.format(
         species=len(names),
-        count=len(sprites),
-        walkers=len(group.walk),
+        sprites=len(sprites),
+        walkers=len(generation.walk),
         scale=repr(config.scale),
         opacity=repr(config.opacity),
         speed=repr(config.speed),
         segment=repr(config.segment),
         linear=str(platform.linear).lower(),
         y_down=str(platform.y_down).lower(),
-        species_of=", ".join(str(names.index(name)) for name in sprites),
-        shape=",\n".join(shapes),
-        anim=",\n".join(animations),
+        species_of=_glsl_list(names.index(name) for name in sprites),
+        sides=_glsl_list(species[name].side for name in names),
+        first_words=_glsl_list(first_words),
+        walk_frames=_glsl_list(len(species[name].walk) for name in names),
+        idle_frames=_glsl_list(len(species[name].idle) for name in names),
         palette=",\n".join(palette),
         words=len(words),
         pixels=",\n".join(f"    {row}" for row in rows),
     )
+
+
+def _glsl_list(values: Iterable[int]) -> str:
+    return ", ".join(str(value) for value in values)
 
 
 def write_shaders(shaders: Mapping[str, str], out_dir: Path) -> None:
@@ -541,11 +566,16 @@ def main(
     try:
         config = load_config(arguments.config)
         platform = detect_platform(sys.platform, shown_config())
-        names = list(dict.fromkeys(name for group in config.groups for name in group.walk + group.fly))
+        names = list(dict.fromkeys(
+            name for generation in config.generations for name in generation.walk + generation.fly
+        ))
         with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
             sprites = list(pool.map(lambda name: fetch_sprites(name, arguments.cache_dir, download), names))
         species = {name: build_species(name, *gifs) for name, gifs in zip(names, sprites)}
-        shaders = {group.name: render_shader(group, species, config, platform) for group in config.groups}
+        shaders = {
+            generation.name: render_shader(generation, species, config, platform)
+            for generation in config.generations
+        }
         write_shaders(shaders, arguments.out_dir)
     except (ShaderError, OSError) as error:
         print(f"pokemon_shader: {error}", file=sys.stderr)
