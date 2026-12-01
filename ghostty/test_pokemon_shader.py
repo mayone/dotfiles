@@ -669,6 +669,10 @@ def source_url(folder, name, kind):
     return f"{SOURCE}/{folder}/{name}/default_{kind}_8fps.gif"
 
 
+WALK = sprite_gif(8, {0: 1}, [RED])
+IDLE = sprite_gif(8, {1: 1}, [RED])
+
+
 class FetchSpritesTest(unittest.TestCase):
     def setUp(self):
         self.cache = Path(self.enterContext(tempfile.TemporaryDirectory())) / "cache"
@@ -694,28 +698,28 @@ class FetchSpritesTest(unittest.TestCase):
 
     # Equivalence Class: a Pokémon in the second source folder — downloaded from that folder and saved in the cache
     def test_sprites_come_from_the_first_folder_that_has_the_pokemon(self):
-        files = {source_url("gen2", "pichu", "walk"): b"walk", source_url("gen2", "pichu", "idle"): b"idle"}
+        files = {source_url("gen2", "pichu", "walk"): WALK, source_url("gen2", "pichu", "idle"): IDLE}
 
         sprites = pokemon_shader.fetch_sprites("pichu", self.cache, self.downloader(files))
 
-        self.assertEqual(sprites, (b"walk", b"idle"))
+        self.assertEqual(sprites, (WALK, IDLE))
         self.assertEqual(
             self.requested,
             [source_url("gen1", "pichu", "walk"), source_url("gen2", "pichu", "walk"), source_url("gen2", "pichu", "idle")],
         )
-        self.assertEqual((self.cache / "pichu_walk.gif").read_bytes(), b"walk")
-        self.assertEqual((self.cache / "pichu_idle.gif").read_bytes(), b"idle")
+        self.assertEqual((self.cache / "pichu_walk.gif").read_bytes(), WALK)
+        self.assertEqual((self.cache / "pichu_idle.gif").read_bytes(), IDLE)
 
     # Equivalence Class: a cache with only the walk sprite — both sprites come from the source again
     def test_half_a_cache_is_downloaded_again(self):
         self.cache.mkdir()
         (self.cache / "pichu_walk.gif").write_bytes(b"stale")
-        files = {source_url("gen1", "pichu", "walk"): b"walk", source_url("gen1", "pichu", "idle"): b"idle"}
+        files = {source_url("gen1", "pichu", "walk"): WALK, source_url("gen1", "pichu", "idle"): IDLE}
 
         sprites = pokemon_shader.fetch_sprites("pichu", self.cache, self.downloader(files))
 
-        self.assertEqual(sprites, (b"walk", b"idle"))
-        self.assertEqual((self.cache / "pichu_walk.gif").read_bytes(), b"walk")
+        self.assertEqual(sprites, (WALK, IDLE))
+        self.assertEqual((self.cache / "pichu_walk.gif").read_bytes(), WALK)
 
     # Equivalence Class: a Pokémon in no source folder — ShaderError that names it, after one try for each folder
     def test_unknown_pokemon_is_rejected(self):
@@ -729,19 +733,31 @@ class FetchSpritesTest(unittest.TestCase):
 
     # Equivalence Class: a walk sprite without its idle sprite — ShaderError that names the Pokémon, nothing cached
     def test_walk_without_idle_is_rejected(self):
-        files = {source_url("gen1", "pikachu", "walk"): b"walk"}
+        files = {source_url("gen1", "pikachu", "walk"): WALK}
 
         with self.assertRaisesRegex(ShaderError, "pikachu"):
             pokemon_shader.fetch_sprites("pikachu", self.cache, self.downloader(files))
 
         self.assertFalse((self.cache / "pikachu_walk.gif").exists())
 
+    # Equivalence Class: a download that is cut off or is not a GIF — ShaderError that names the Pokémon, nothing cached
+    def test_download_that_does_not_decode_is_not_cached(self):
+        for damaged in (IDLE[:20], b"<html>404</html>", b""):
+            with self.subTest(damaged=damaged):
+                files = {source_url("gen1", "pikachu", "walk"): WALK, source_url("gen1", "pikachu", "idle"): damaged}
+
+                with self.assertRaisesRegex(ShaderError, "pikachu.*idle"):
+                    pokemon_shader.fetch_sprites("pikachu", self.cache, self.downloader(files))
+
+                self.assertFalse((self.cache / "pikachu_walk.gif").exists())
+                self.assertFalse((self.cache / "pikachu_idle.gif").exists())
+
     # Equivalence Class: a download that fails on the second sprite — the error reaches the caller, nothing cached
     def test_download_failure_leaves_no_partial_cache(self):
         def download(url):
             if "idle" in url:
                 raise ShaderError("offline")
-            return b"walk"
+            return WALK
 
         with self.assertRaisesRegex(ShaderError, "offline"):
             pokemon_shader.fetch_sprites("pikachu", self.cache, download)
@@ -761,6 +777,8 @@ class DownloadTest(unittest.TestCase):
                     self.send_response(200)
                     self.end_headers()
                     self.wfile.write(bytes((1 << 20) + 1))
+                elif self.path == "/garbled.gif":
+                    self.wfile.write(b"this is not HTTP\r\n\r\n")
                 else:
                     self.send_error(404 if self.path == "/missing.gif" else 500)
 
@@ -787,6 +805,11 @@ class DownloadTest(unittest.TestCase):
     def test_server_error_is_reported(self):
         with self.assertRaisesRegex(ShaderError, "broken.gif"):
             pokemon_shader.download(f"{self.base}/broken.gif")
+
+    # Equivalence Class: a reply that is not HTTP — ShaderError that names the URL
+    def test_reply_that_is_not_http_is_reported(self):
+        with self.assertRaisesRegex(ShaderError, "garbled.gif"):
+            pokemon_shader.download(f"{self.base}/garbled.gif")
 
     # Equivalence Class: a response above one mebibyte — ShaderError
     def test_oversized_file_is_rejected(self):
@@ -1068,6 +1091,29 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual((self.out / "pokemon-kanto.glsl").read_text(), earlier)
         self.assertFalse((self.out / "pokemon-johto.glsl").exists())
+
+    # Equivalence Class: a download that fails after an earlier run — exit 1, the reason on stderr, the earlier shaders stay
+    def test_download_error_keeps_the_earlier_shaders(self):
+        self.run_main('[kanto]\nwalk = ["pikachu"]\n')
+        earlier = (self.out / "pokemon-kanto.glsl").read_text()
+
+        def offline(url):
+            raise ShaderError(f"cannot download {url}: the network is unreachable")
+
+        code, stderr = self.run_main('[kanto]\nwalk = ["pikachu", "zubat"]\n', download=offline)
+
+        self.assertEqual(code, 1)
+        self.assertIn("the network is unreachable", stderr)
+        self.assertEqual((self.out / "pokemon-kanto.glsl").read_text(), earlier)
+
+    # Equivalence Class: an output directory that cannot be created — exit 1 and the path on stderr
+    def test_unwritable_output_directory_fails(self):
+        self.out.write_text("a file where the directory should be")
+
+        code, stderr = self.run_main('[kanto]\nwalk = ["pikachu"]\n')
+
+        self.assertEqual(code, 1)
+        self.assertIn(str(self.out), stderr)
 
     # Equivalence Class: a sprite that the shader cannot hold — exit 1 and its name on stderr
     def test_unsupported_sprite_fails(self):

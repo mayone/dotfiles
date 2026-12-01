@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import http.client
 import os
 import re
 import shutil
@@ -143,6 +144,11 @@ def fetch_sprites(name: str, cache_dir: Path, download: Callable[[str], bytes | 
         idle = download(SOURCE_URL.format(folder=folder, name=name, kind="idle"))
         if idle is None:
             raise ShaderError(f"{name}: the sprite source has a walk sprite but no idle sprite")
+        for kind, data in (("walk", walk), ("idle", idle)):
+            try:
+                decode_gif(data)
+            except ShaderError as error:
+                raise ShaderError(f"{name}: the downloaded {kind} sprite is not a usable GIF: {error}") from error
         cache_dir.mkdir(parents=True, exist_ok=True)
         write_atomically(walk_path, walk)
         write_atomically(idle_path, idle)
@@ -155,11 +161,12 @@ def download(url: str) -> bytes | None:
         with urllib.request.urlopen(url, timeout=20) as response:
             data = response.read(MAX_DOWNLOAD_BYTES + 1)
     except urllib.error.HTTPError as error:
+        error.close()
         if error.code == 404:
             return None
         raise ShaderError(f"cannot download {url}: HTTP {error.code}") from error
-    except OSError as error:
-        raise ShaderError(f"cannot download {url}: {error}") from error
+    except (OSError, http.client.HTTPException) as error:
+        raise ShaderError(f"cannot download {url}: {str(error) or type(error).__name__}") from error
     if len(data) > MAX_DOWNLOAD_BYTES:
         raise ShaderError(f"cannot download {url}: more than {MAX_DOWNLOAD_BYTES} bytes")
     return data
