@@ -1,4 +1,6 @@
+import contextlib
 import http.server
+import io
 import re
 import shutil
 import struct
@@ -836,6 +838,154 @@ class RenderShaderTest(unittest.TestCase):
                 result = subprocess.run(["glslangValidator", str(source)], capture_output=True, text=True)
 
                 self.assertEqual(result.returncode, 0, result.stdout)
+
+
+class WriteShadersTest(unittest.TestCase):
+    def setUp(self):
+        self.out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "shaders"
+
+    # Equivalence Class: an output directory that does not exist — created with one file for each generation
+    def test_each_generation_gets_a_file(self):
+        pokemon_shader.write_shaders({"gen1": "one", "gen2": "two"}, self.out)
+
+        self.assertEqual((self.out / "pokemon-gen1.glsl").read_text(), "one")
+        self.assertEqual((self.out / "pokemon-gen2.glsl").read_text(), "two")
+
+    # Equivalence Class: a generation that already has a file — the file has the new text
+    def test_existing_file_is_replaced(self):
+        pokemon_shader.write_shaders({"gen1": "old"}, self.out)
+
+        pokemon_shader.write_shaders({"gen1": "new"}, self.out)
+
+        self.assertEqual((self.out / "pokemon-gen1.glsl").read_text(), "new")
+
+    # Equivalence Class: no pokemon.glsl yet — a link to the first generation of the config
+    def test_new_link_points_at_the_first_generation(self):
+        pokemon_shader.write_shaders({"gen2": "two", "gen1": "one"}, self.out)
+
+        self.assertTrue((self.out / "pokemon.glsl").is_symlink())
+        self.assertEqual((self.out / "pokemon.glsl").read_text(), "two")
+
+    # Equivalence Class: a link to a generation that stays in the config — the link keeps its target
+    def test_link_to_a_remaining_generation_stays(self):
+        pokemon_shader.write_shaders({"gen1": "one", "gen2": "two"}, self.out)
+        (self.out / "pokemon.glsl").unlink()
+        (self.out / "pokemon.glsl").symlink_to(self.out / "pokemon-gen2.glsl")
+
+        pokemon_shader.write_shaders({"gen1": "one", "gen2": "two"}, self.out)
+
+        self.assertEqual((self.out / "pokemon.glsl").read_text(), "two")
+
+    # Equivalence Class: a generation that left the config — its file is removed, files of other names stay
+    def test_file_of_a_removed_generation_is_deleted(self):
+        pokemon_shader.write_shaders({"old": "old", "gen1": "one"}, self.out)
+        (self.out / "cursor.glsl").write_text("cursor")
+        (self.out / "notes.txt").write_text("notes")
+
+        pokemon_shader.write_shaders({"gen1": "one"}, self.out)
+
+        self.assertFalse((self.out / "pokemon-old.glsl").exists())
+        self.assertEqual((self.out / "cursor.glsl").read_text(), "cursor")
+        self.assertEqual((self.out / "notes.txt").read_text(), "notes")
+
+    # Equivalence Class: a link to a generation that left the config — it points at the first generation
+    def test_link_to_a_removed_generation_moves(self):
+        pokemon_shader.write_shaders({"old": "old", "gen1": "one"}, self.out)
+
+        pokemon_shader.write_shaders({"gen1": "one"}, self.out)
+
+        self.assertEqual((self.out / "pokemon.glsl").read_text(), "one")
+
+
+class MainTest(unittest.TestCase):
+    def setUp(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.config = directory / "pokemon.toml"
+        self.out = directory / "shaders"
+        self.cache = directory / "cache"
+        self.files = {
+            source_url("gen1", "pikachu", "walk"): sprite_gif(8, {0: 1}, [RED]),
+            source_url("gen1", "pikachu", "idle"): sprite_gif(8, {1: 1}, [RED]),
+            source_url("gen1", "zubat", "walk"): sprite_gif(16, {0: 1}, [BLUE]),
+            source_url("gen1", "zubat", "idle"): sprite_gif(16, {1: 1}, [BLUE]),
+        }
+
+    def run_main(self, config, shown_config=None):
+        self.config.write_text(config, encoding="utf-8")
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = pokemon_shader.main(
+                ["--config", str(self.config), "--out-dir", str(self.out), "--cache-dir", str(self.cache)],
+                download=self.files.get,
+                shown_config=lambda: shown_config,
+            )
+        return code, stderr.getvalue()
+
+    # Equivalence Class: a config whose sprites the source has — exit 0 and a shader for each generation
+    def test_every_generation_becomes_a_shader(self):
+        code, _ = self.run_main(
+            '[kanto]\nwalk = ["pikachu"]\nfly = ["zubat"]\n\n[johto]\nwalk = ["pikachu", "pikachu"]\n'
+        )
+
+        self.assertEqual(code, 0)
+        kanto = (self.out / "pokemon-kanto.glsl").read_text()
+        johto = (self.out / "pokemon-johto.glsl").read_text()
+        self.assertEqual((constant(kanto, "COUNT"), constant(kanto, "WALKERS")), ("2", "1"))
+        self.assertEqual(integers(kanto, "SHAPE"), [8, 0, 16, 16])
+        self.assertEqual((constant(johto, "COUNT"), constant(johto, "SPECIES")), ("2", "1"))
+        self.assertEqual((self.out / "pokemon.glsl").read_text(), kanto)
+
+    # Equivalence Class: a Ghostty config dump with native blending — the shaders use native colors
+    def test_shaders_follow_the_ghostty_config(self):
+        code, _ = self.run_main('[kanto]\nwalk = ["pikachu"]\n', "alpha-blending = native\n")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(constant((self.out / "pokemon-kanto.glsl").read_text(), "LINEAR"), "false")
+
+    # Equivalence Class: downloaded sprites — a later run needs no download
+    def test_second_run_uses_the_cache(self):
+        self.run_main('[kanto]\nwalk = ["pikachu"]\n')
+        self.files.clear()
+
+        code, _ = self.run_main('[kanto]\nwalk = ["pikachu"]\n')
+
+        self.assertEqual(code, 0)
+
+    # Equivalence Class: a Pokémon that the source does not have — exit 1, its name on stderr, nothing written
+    def test_unknown_pokemon_fails_without_output(self):
+        code, stderr = self.run_main('[kanto]\nwalk = ["pikachu", "missingno"]\n')
+
+        self.assertEqual(code, 1)
+        self.assertIn("missingno", stderr)
+        self.assertFalse(self.out.exists())
+
+    # Equivalence Class: a failure after an earlier run — exit 1 and the earlier shaders stay as they were
+    def test_failure_keeps_the_earlier_shaders(self):
+        self.run_main('[kanto]\nwalk = ["pikachu"]\n')
+        earlier = (self.out / "pokemon-kanto.glsl").read_text()
+
+        code, _ = self.run_main('[kanto]\nwalk = ["zubat"]\n\n[johto]\nwalk = ["missingno"]\n')
+
+        self.assertEqual(code, 1)
+        self.assertEqual((self.out / "pokemon-kanto.glsl").read_text(), earlier)
+        self.assertFalse((self.out / "pokemon-johto.glsl").exists())
+
+    # Equivalence Class: a sprite that the shader cannot hold — exit 1 and its name on stderr
+    def test_unsupported_sprite_fails(self):
+        self.files[source_url("gen1", "pikachu", "idle")] = sprite_gif(16, {1: 1}, [RED])
+
+        code, stderr = self.run_main('[kanto]\nwalk = ["pikachu"]\n')
+
+        self.assertEqual(code, 1)
+        self.assertIn("pikachu", stderr)
+
+    # Equivalence Class: a config that is not valid — exit 1 and the path of the config on stderr
+    def test_invalid_config_fails(self):
+        code, stderr = self.run_main("[kanto]\n")
+
+        self.assertEqual(code, 1)
+        self.assertIn(str(self.config), stderr)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
+import argparse
 import os
 import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import tomllib
 import urllib.error
@@ -490,3 +492,54 @@ def render_shader(group: Group, species: Mapping[str, Species], config: Config, 
         words=len(words),
         pixels=",\n".join(f"    {row}" for row in rows),
     )
+
+
+def write_shaders(shaders: Mapping[str, str], out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    files = {f"pokemon-{name}.glsl": shader for name, shader in shaders.items()}
+    for file_name, shader in files.items():
+        write_atomically(out_dir / file_name, shader.encode())
+    for path in out_dir.glob("pokemon-*.glsl"):
+        if path.name not in files:
+            path.unlink()
+    link = out_dir / "pokemon.glsl"
+    if not link.exists():
+        link.unlink(missing_ok=True)
+        link.symlink_to(next(iter(files)))
+
+
+def default_cache_dir() -> Path:
+    cache_home = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(cache_home) / "dotfiles" / "pokemon-sprites" / SOURCE_COMMIT
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    download: Callable[[str], bytes | None] = download,
+    shown_config: Callable[[], str | None] = read_ghostty_config,
+) -> int:
+    parser = argparse.ArgumentParser(description="Generate the Pokémon background shaders of Ghostty.")
+    parser.add_argument("--config", type=Path, default=Path(__file__).with_name("pokemon.toml"))
+    parser.add_argument("--out-dir", type=Path, default=Path.home() / ".config" / "ghostty" / "shaders")
+    parser.add_argument("--cache-dir", type=Path, default=default_cache_dir())
+    arguments = parser.parse_args(argv)
+    try:
+        config = load_config(arguments.config)
+        platform = detect_platform(sys.platform, shown_config())
+        species: dict[str, Species] = {}
+        for group in config.groups:
+            for name in group.walk + group.fly:
+                if name not in species:
+                    species[name] = build_species(name, *fetch_sprites(name, arguments.cache_dir, download))
+        shaders = {group.name: render_shader(group, species, config, platform) for group in config.groups}
+        write_shaders(shaders, arguments.out_dir)
+    except (ShaderError, OSError) as error:
+        print(f"pokemon_shader: {error}", file=sys.stderr)
+        return 1
+    print(f"Wrote {len(shaders)} Pokémon shaders to {arguments.out_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
