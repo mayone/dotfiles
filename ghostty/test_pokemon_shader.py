@@ -7,6 +7,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import tracemalloc
 import unittest
 from pathlib import Path
 
@@ -19,7 +20,7 @@ BLUE = (0, 0, 255)
 WHITE = (255, 255, 255)
 
 
-def lzw_encode(min_code_size, indexes):
+def lzw_encode(min_code_size, indexes, reset_every=None):
     clear = 1 << min_code_size
     table = {bytes([value]): value for value in range(clear)}
     next_code = clear + 2
@@ -39,7 +40,14 @@ def lzw_encode(min_code_size, indexes):
 
     emit(clear)
     current = b""
-    for index in indexes:
+    for position, index in enumerate(indexes):
+        if reset_every and position and position % reset_every == 0:
+            emit(table[current])
+            emit(clear)
+            table = {bytes([value]): value for value in range(clear)}
+            next_code = clear + 2
+            code_size = min_code_size + 1
+            current = b""
         candidate = current + bytes([index])
         if candidate in table:
             current = candidate
@@ -59,6 +67,30 @@ def lzw_encode(min_code_size, indexes):
     return bytes(out)
 
 
+def lzw_growing_run(min_code_size):
+    clear = 1 << min_code_size
+    codes = [(clear, min_code_size + 1), (0, min_code_size + 1)]
+    table_length = clear + 2
+    code_size = min_code_size + 1
+    while table_length < 4096:
+        codes.append((table_length, code_size))
+        table_length += 1
+        if table_length == 1 << code_size and code_size < 12:
+            code_size += 1
+    out = bytearray()
+    bits = 0
+    bit_count = 0
+    for code, size in codes:
+        bits |= code << bit_count
+        bit_count += size
+        while bit_count >= 8:
+            out.append(bits & 0xFF)
+            bits >>= 8
+            bit_count -= 8
+    out.append(bits & 0xFF)
+    return bytes(out)
+
+
 def sub_blocks(data):
     out = bytearray()
     for start in range(0, len(data), 255):
@@ -73,15 +105,16 @@ def color_table(palette):
     return bits, table + bytes(3 * ((1 << bits) - len(palette)))
 
 
-def make_gif(side, frames, palette, *, height=None):
-    bits, table = color_table(palette)
-    out = bytearray(b"GIF89a")
-    out += struct.pack("<HHBBB", side, side if height is None else height, 0x80 | (bits - 1), 0, 0)
+def make_gif(side, frames, palette, *, height=None, version=b"GIF89a"):
+    bits, table = color_table(palette) if palette else (1, b"")
+    out = bytearray(version)
+    out += struct.pack("<HHBBB", side, side if height is None else height, (0x80 | (bits - 1)) if palette else 0, 0, 0)
     out += table
     for frame in frames:
         transparent = frame.get("transparent")
         packed = (frame.get("disposal", 0) << 2) | (transparent is not None)
-        out += b"\x21\xF9\x04" + struct.pack("<BHB", packed, 12, transparent or 0) + b"\x00"
+        if version == b"GIF89a":
+            out += b"\x21\xF9\x04" + struct.pack("<BHB", packed, 12, transparent or 0) + b"\x00"
         flags = 0x40 if frame.get("interlaced") else 0
         local_table = b""
         code_bits = bits
@@ -98,7 +131,8 @@ def make_gif(side, frames, palette, *, height=None):
         )
         out += local_table
         min_code_size = max(2, code_bits)
-        out += bytes([min_code_size]) + sub_blocks(lzw_encode(min_code_size, frame["pixels"]))
+        data = frame.get("data") or lzw_encode(min_code_size, frame["pixels"], frame.get("reset_every"))
+        out += bytes([min_code_size]) + sub_blocks(data)
     out += b"\x3B"
     return bytes(out)
 
@@ -183,6 +217,7 @@ class DecodeGifTest(unittest.TestCase):
         gif = make_gif(
             8,
             [
+                {"pixels": filled(8, 0), "disposal": 1},
                 {"pixels": [1] * 16, "width": 4, "height": 4, "disposal": 2},
                 {"pixels": [2] * 4, "left": 6, "top": 6, "width": 2, "height": 2},
             ],
@@ -191,9 +226,12 @@ class DecodeGifTest(unittest.TestCase):
 
         _, frames = pokemon_shader.decode_gif(gif)
 
-        self.assertEqual(frames[0][0], GREEN)
-        self.assertIsNone(frames[1][0])
-        self.assertEqual(frames[1][6 * 8 + 6], BLUE)
+        self.assertEqual(frames[1][0], GREEN)
+        self.assertIsNone(frames[2][0])
+        self.assertIsNone(frames[2][3 * 8 + 3])
+        self.assertEqual(frames[2][4], RED)
+        self.assertEqual(frames[2][4 * 8], RED)
+        self.assertEqual(frames[2][6 * 8 + 6], BLUE)
 
     # Equivalence Class: a frame disposed to the previous canvas — the canvas before it comes back
     def test_disposal_to_previous_restores_the_earlier_canvas(self):
@@ -239,6 +277,53 @@ class DecodeGifTest(unittest.TestCase):
         _, frames = pokemon_shader.decode_gif(make_gif(96, [{"pixels": pixels}], palette))
 
         self.assertEqual(frames[0], tuple(palette[index] for index in pixels))
+
+    # Equivalence Class: image data that clears its code table in the middle — the pixels after the clear decode
+    def test_pixels_decode_after_a_clear_code(self):
+        palette = [(value * 16, 255 - value * 16, value) for value in range(16)]
+        pixels = varied(64, 16)
+
+        _, frames = pokemon_shader.decode_gif(make_gif(64, [{"pixels": pixels, "reset_every": 100}], palette))
+
+        self.assertEqual(frames[0], tuple(palette[index] for index in pixels))
+
+    # Equivalence Class: image data that expands to megabytes for a frame of 64 pixels — decoding stops at the frame
+    def test_image_data_beyond_the_frame_is_not_decoded(self):
+        gif = make_gif(8, [{"data": lzw_growing_run(2)}], [RED, GREEN])
+
+        tracemalloc.start()
+        try:
+            _, frames = pokemon_shader.decode_gif(gif)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+        self.assertEqual(frames[0], (RED,) * 64)
+        self.assertLess(peak, 1 << 20)
+
+    # Equivalence Class: 64 frames — decodes
+    def test_frame_count_at_the_limit_decodes(self):
+        _, frames = pokemon_shader.decode_gif(make_gif(8, [{"pixels": filled(8, 1)}] * 64, [RED, GREEN]))
+
+        self.assertEqual(len(frames), 64)
+
+    # Equivalence Class: 65 frames — ShaderError
+    def test_frame_count_above_the_limit_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "frames"):
+            pokemon_shader.decode_gif(make_gif(8, [{"pixels": filled(8, 1)}] * 65, [RED, GREEN]))
+
+    # Equivalence Class: a GIF87a file whose only color table belongs to the frame — decodes
+    def test_gif87a_with_only_a_local_color_table_decodes(self):
+        gif = make_gif(8, [{"pixels": filled(8, 1), "palette": [BLUE, WHITE]}], None, version=b"GIF87a")
+
+        _, frames = pokemon_shader.decode_gif(gif)
+
+        self.assertEqual(frames[0], (WHITE,) * 64)
+
+    # Equivalence Class: a frame without any color table — ShaderError
+    def test_frame_without_a_color_table_is_rejected(self):
+        with self.assertRaises(ShaderError):
+            pokemon_shader.decode_gif(make_gif(8, [{"pixels": filled(8, 1)}], None, version=b"GIF87a"))
 
     # Equivalence Class: one index repeated across the frame — codes that refer to themselves decode
     def test_repeated_pixels_decode(self):

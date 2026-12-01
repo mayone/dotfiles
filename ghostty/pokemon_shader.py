@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 MAX_SIDE = 96
+MAX_FRAMES = 64
 MAX_COLORS = 15
 DEFAULT_SETTINGS = {"scale": 3.0, "opacity": 0.6, "speed": 24.0, "segment": 24.0}
 POKEMON_NAME = re.compile(r"[A-Za-z0-9_]+")
@@ -213,6 +214,8 @@ def _decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
             continue
         if block != 0x2C:
             raise ShaderError("corrupt GIF file")
+        if len(frames) == MAX_FRAMES:
+            raise ShaderError(f"more than {MAX_FRAMES} frames")
 
         left, top, frame_width, frame_height, frame_flags = struct.unpack_from("<HHHHB", data, position)
         position += 9
@@ -229,7 +232,7 @@ def _decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
             raise ShaderError("GIF frame without a color table")
         min_code_size = data[position]
         compressed, position = _sub_blocks(data, position + 1)
-        indexes = _lzw_decode(min_code_size, compressed)
+        indexes = _lzw_decode(min_code_size, compressed, frame_width * frame_height)
         if len(indexes) < frame_width * frame_height:
             raise ShaderError("truncated GIF image data")
 
@@ -272,7 +275,7 @@ def _color(table: bytes, index: int) -> tuple[int, int, int]:
     return table[start], table[start + 1], table[start + 2]
 
 
-def _lzw_decode(min_code_size: int, data: bytes) -> bytes:
+def _lzw_decode(min_code_size: int, data: bytes, pixel_count: int) -> bytes:
     if not 2 <= min_code_size <= 8:
         raise ShaderError("corrupt GIF image data")
     clear = 1 << min_code_size
@@ -307,6 +310,8 @@ def _lzw_decode(min_code_size: int, data: bytes) -> bytes:
                 if len(table) == 1 << code_size and code_size < 12:
                     code_size += 1
             out += entry
+            if len(out) >= pixel_count:
+                return bytes(out[:pixel_count])
             previous = entry
     return bytes(out)
 
