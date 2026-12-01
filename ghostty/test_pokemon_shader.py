@@ -496,5 +496,79 @@ class LoadConfigTest(unittest.TestCase):
         self.assertTrue(config.groups)
 
 
+class DetectPlatformTest(unittest.TestCase):
+    # Equivalence Class: Linux without a Ghostty config dump — linear colors, Y axis up
+    def test_linux_defaults_to_linear_colors_and_y_up(self):
+        self.assertEqual(
+            pokemon_shader.detect_platform("linux", None),
+            pokemon_shader.Platform(linear=True, y_down=False),
+        )
+
+    # Equivalence Class: macOS without a Ghostty config dump — native colors, Y axis down
+    def test_macos_defaults_to_native_colors_and_y_down(self):
+        self.assertEqual(
+            pokemon_shader.detect_platform("darwin", None),
+            pokemon_shader.Platform(linear=False, y_down=True),
+        )
+
+    # Equivalence Class: a config dump without alpha-blending — the default of the system
+    def test_dump_without_alpha_blending_keeps_the_system_default(self):
+        dump = "font-size = 12\ntheme = GitHub Dark\n"
+
+        self.assertTrue(pokemon_shader.detect_platform("linux", dump).linear)
+        self.assertFalse(pokemon_shader.detect_platform("darwin", dump).linear)
+
+    # Equivalence Class: alpha-blending = native on Linux — native colors, Y axis still up
+    def test_native_blending_on_linux_turns_linear_colors_off(self):
+        self.assertEqual(
+            pokemon_shader.detect_platform("linux", "font-size = 12\nalpha-blending = native\n"),
+            pokemon_shader.Platform(linear=False, y_down=False),
+        )
+
+    # Equivalence Class: a linear alpha-blending value on macOS — linear colors, Y axis still down
+    def test_linear_blending_on_macos_turns_linear_colors_on(self):
+        for value in ("linear", "linear-corrected"):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    pokemon_shader.detect_platform("darwin", f"alpha-blending = {value}\n"),
+                    pokemon_shader.Platform(linear=True, y_down=True),
+                )
+
+
+class ReadGhosttyConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def executable(self, name, body):
+        path = self.directory / name
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+        return str(path)
+
+    # Equivalence Class: an executable that prints the config for +show-config — the printed text
+    def test_output_of_show_config_is_returned(self):
+        ghostty = self.executable("ghostty", '[ "$1" = +show-config ] && echo "alpha-blending = native"')
+
+        self.assertEqual(pokemon_shader.read_ghostty_config([ghostty]), "alpha-blending = native\n")
+
+    # Equivalence Class: an executable that is missing, then one that works — the output of the second
+    def test_missing_executable_falls_through_to_the_next(self):
+        ghostty = self.executable("ghostty", "echo second")
+
+        self.assertEqual(
+            pokemon_shader.read_ghostty_config([str(self.directory / "absent"), ghostty]), "second\n"
+        )
+
+    # Equivalence Class: an executable that exits with an error — None
+    def test_failing_executable_gives_none(self):
+        ghostty = self.executable("ghostty", "echo broken; exit 1")
+
+        self.assertIsNone(pokemon_shader.read_ghostty_config([ghostty]))
+
+    # Equivalence Class: no executable at all — None
+    def test_no_executable_gives_none(self):
+        self.assertIsNone(pokemon_shader.read_ghostty_config([]))
+
+
 if __name__ == "__main__":
     unittest.main()

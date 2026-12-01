@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import re
+import shutil
 import struct
+import subprocess
 import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -11,6 +13,7 @@ MAX_COLORS = 15
 DEFAULT_SETTINGS = {"scale": 3.0, "opacity": 0.6, "speed": 24.0, "segment": 24.0}
 POKEMON_NAME = re.compile(r"[A-Za-z0-9_]+")
 GROUP_NAME = re.compile(r"[A-Za-z0-9_-]+")
+GHOSTTY_APP = "/Applications/Ghostty.app/Contents/MacOS/ghostty"
 
 Color = tuple[int, int, int]
 Pixel = Color | None
@@ -121,6 +124,34 @@ def _parse_group(name: str, table: dict) -> Group:
     if not lists["walk"] and not lists["fly"]:
         raise ShaderError(f"[{name}]: no Pokémon")
     return Group(name, lists["walk"], lists["fly"])
+
+
+@dataclass(frozen=True)
+class Platform:
+    linear: bool
+    y_down: bool
+
+
+def detect_platform(system: str, shown_config: str | None) -> Platform:
+    blending = "native" if system == "darwin" else "linear-corrected"
+    for line in (shown_config or "").splitlines():
+        key, separator, value = line.partition("=")
+        if separator and key.strip() == "alpha-blending":
+            blending = value.strip()
+    return Platform(linear=blending != "native", y_down=system == "darwin")
+
+
+def read_ghostty_config(executables: Sequence[str] | None = None) -> str | None:
+    if executables is None:
+        executables = [path for path in (shutil.which("ghostty"), GHOSTTY_APP) if path]
+    for executable in executables:
+        try:
+            result = subprocess.run([executable, "+show-config"], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode == 0:
+            return result.stdout
+    return None
 
 
 def decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
