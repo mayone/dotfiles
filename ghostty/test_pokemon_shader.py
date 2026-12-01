@@ -910,14 +910,14 @@ class MainTest(unittest.TestCase):
             source_url("gen1", "zubat", "idle"): sprite_gif(16, {1: 1}, [BLUE]),
         }
 
-    def run_main(self, config, shown_config=None):
+    def run_main(self, config, shown_config=None, download=None):
         self.config.write_text(config, encoding="utf-8")
         stdout = io.StringIO()
         stderr = io.StringIO()
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             code = pokemon_shader.main(
                 ["--config", str(self.config), "--out-dir", str(self.out), "--cache-dir", str(self.cache)],
-                download=self.files.get,
+                download=download or self.files.get,
                 shown_config=lambda: shown_config,
             )
         return code, stderr.getvalue()
@@ -949,6 +949,19 @@ class MainTest(unittest.TestCase):
         self.files.clear()
 
         code, _ = self.run_main('[kanto]\nwalk = ["pikachu"]\n')
+
+        self.assertEqual(code, 0)
+
+    # Equivalence Class: two Pokémon to download — both downloads are in progress at the same time
+    def test_pokemon_download_at_the_same_time(self):
+        both_started = threading.Barrier(2, timeout=2)
+
+        def download(url):
+            if "walk" in url:
+                both_started.wait()
+            return self.files.get(url)
+
+        code, _ = self.run_main('[kanto]\nwalk = ["pikachu", "zubat"]\n', download=download)
 
         self.assertEqual(code, 0)
 

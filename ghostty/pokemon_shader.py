@@ -11,6 +11,7 @@ import tomllib
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,6 +29,7 @@ SOURCE_URL = (
 SOURCE_PAGE = "https://github.com/jakobhoeg/vscode-pokemon/tree/main/media"
 SOURCE_FOLDERS = ("gen1", "gen2", "gen3", "gen4", "gen5")
 MAX_DOWNLOAD_BYTES = 1 << 20
+DOWNLOAD_WORKERS = 8
 
 Color = tuple[int, int, int]
 Pixel = Color | None
@@ -527,11 +529,10 @@ def main(
     try:
         config = load_config(arguments.config)
         platform = detect_platform(sys.platform, shown_config())
-        species: dict[str, Species] = {}
-        for group in config.groups:
-            for name in group.walk + group.fly:
-                if name not in species:
-                    species[name] = build_species(name, *fetch_sprites(name, arguments.cache_dir, download))
+        names = list(dict.fromkeys(name for group in config.groups for name in group.walk + group.fly))
+        with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
+            sprites = list(pool.map(lambda name: fetch_sprites(name, arguments.cache_dir, download), names))
+        species = {name: build_species(name, *gifs) for name, gifs in zip(names, sprites)}
         shaders = {group.name: render_shader(group, species, config, platform) for group in config.groups}
         write_shaders(shaders, arguments.out_dir)
     except (ShaderError, OSError) as error:
