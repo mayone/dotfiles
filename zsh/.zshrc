@@ -197,3 +197,10 @@ zinit light romkatv/powerlevel10k
 
 # To customize prompt, run `p10k configure` or edit ~/.p10k.zsh.
 [[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
+
+# mise prints during startup when a tool is missing or a config is not trusted.
+# With the verbose instant prompt, p10k adds its long warning about console
+# output to each such message; quiet shows the message alone. Off stays off
+if [[ $POWERLEVEL9K_INSTANT_PROMPT == verbose ]]; then
+  typeset -g POWERLEVEL9K_INSTANT_PROMPT=quiet
+fi
