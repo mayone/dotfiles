@@ -127,7 +127,8 @@ update_zinit() {
   fi
 
   info "Update zinit"
-  zsh -ic 'zi self-update; zi update -p 20'
+  local outside_any_git_checkout=/
+  (cd "$outside_any_git_checkout" && zsh -ic 'zi self-update; zi update -p 20')
 }
 
 update_fzf() {

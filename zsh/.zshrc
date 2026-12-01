@@ -1,4 +1,15 @@
 #
+# Powerlevel10k instant prompt
+#
+
+# Shows the prompt from a cache while the rest of this file loads, so it stays
+# at the top. Code that asks for input in the terminal (a password, a y/n
+# question) must go above this block
+if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
+  source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
+fi
+
+#
 # Zinit (plugin manager)
 #
 
@@ -14,6 +25,10 @@ if [[ ! -d $ZINIT_HOME/.git ]]; then
     print -P "%F{160}▓▒░ The clone has failed.%f%b"
 fi
 source "${ZINIT_HOME}/zinit.zsh"
+
+# Options for the compinit that zinit's own commands run, such as creinstall
+# and cuninstall: -i skips insecure directories instead of asking about them
+ZINIT[COMPINIT_OPTS]=-i
 
 autoload -Uz _zinit
 (( ${+_comps} )) && _comps[zinit]=_zinit
@@ -170,12 +185,38 @@ gsync() {
 # Load plugins
 #
 
-# Fast-syntax-highlighting & autosuggestions. compinit runs without -C, so
-# ~/.zcompdump is rebuilt when completion files change (no global compinit)
-zinit wait lucid for \
-  atinit"ZINIT[COMPINIT_OPTS]=-i; zpcompinit; zpcdreplay" \
+# compinit -C loads the dump as it is and skips the scan of every fpath
+# directory. The signature brings back what that scan is for: after a
+# completion directory changed (a file added or removed, a new NixOS
+# generation, another zsh version), the next shell runs the full compinit,
+# which rebuilds the dump when it is stale. The dump is not ~/.zcompdump:
+# Ubuntu's /etc/zsh/zshrc runs compinit on that file before zinit adds its
+# completions to fpath, and zinit's commands rebuild it, so -C would load a
+# dump that the signature does not describe
+_zshrc_compinit() {
+  local dump=${ZDOTDIR:-$HOME}/.zcompdump-zshrc
+  local -a dirs=( $^fpath(N-/:A) ) changed
+  zmodload -F zsh/stat b:zstat && zstat -A changed -F '%s.%N' +ctime -- $dirs
+  local signature="$ZSH_VERSION $dirs $changed"
+  autoload -Uz compinit
+  if [[ -s $dump && -r $dump.sig && $signature == "$(<$dump.sig)" ]]; then
+    compinit -C -d $dump
+  else
+    compinit -i -d $dump
+    print -r -- $signature >| $dump.sig
+    zcompile -- $dump.$$.zwc $dump && command mv -f -- $dump.$$.zwc $dump.zwc
+  fi
+  unfunction _zshrc_compinit
+}
+
+# Fast-syntax-highlighting, autosuggestions and completions load after the
+# first prompt. compinit runs here: on NixOS /etc/zshrc does not run it.
+# light-mode: zinit's tracking of what a plugin defines took longer than
+# compinit and the three plugins together
+zinit wait lucid light-mode for \
+  atinit"_zshrc_compinit; zicdreplay" \
     zdharma-continuum/fast-syntax-highlighting \
-  atload"!_zsh_autosuggest_start" \
+  atload"_zsh_autosuggest_start" \
     zsh-users/zsh-autosuggestions \
   blockf \
     zsh-users/zsh-completions
@@ -186,3 +227,10 @@ zinit light romkatv/powerlevel10k
 
 # To customize prompt, run `p10k configure` or edit ~/.p10k.zsh.
 [[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
+
+# mise prints during startup when a tool is missing or a config is not trusted.
+# With the verbose instant prompt, p10k adds its long warning about console
+# output to each such message; quiet shows the message alone. Off stays off
+if [[ $POWERLEVEL9K_INSTANT_PROMPT == verbose ]]; then
+  typeset -g POWERLEVEL9K_INSTANT_PROMPT=quiet
+fi
