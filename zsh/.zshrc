@@ -181,12 +181,33 @@ gsync() {
 # Load plugins
 #
 
-# Fast-syntax-highlighting & autosuggestions. compinit runs without -C, so
-# ~/.zcompdump is rebuilt when completion files change (no global compinit).
+# compinit -C loads ~/.zcompdump as it is and skips the scan of every fpath
+# directory. The signature brings back what that scan is for: after a
+# completion directory changed (a file added or removed, a new NixOS
+# generation, another zsh version), the next shell runs the full compinit,
+# which rebuilds the dump when it is stale
+_zshrc_compinit() {
+  local dump=${ZDOTDIR:-$HOME}/.zcompdump
+  local -a dirs=( $^fpath(N-/:A) ) changed
+  zmodload -F zsh/stat b:zstat && zstat -A changed -F '%s.%N' +ctime -- $dirs
+  local signature="$ZSH_VERSION $dirs $changed"
+  autoload -Uz compinit
+  if [[ -s $dump && -r $dump.sig && $signature == "$(<$dump.sig)" ]]; then
+    compinit -C -d $dump
+  else
+    compinit -i -d $dump
+    print -r -- $signature >| $dump.sig
+    zcompile -- $dump.$$.zwc $dump && command mv -f -- $dump.$$.zwc $dump.zwc
+  fi
+  unfunction _zshrc_compinit
+}
+
+# Fast-syntax-highlighting, autosuggestions and completions load after the
+# first prompt. compinit runs here: on NixOS /etc/zshrc does not run it.
 # light-mode: zinit's tracking of what a plugin defines took longer than
 # compinit and the three plugins together
 zinit wait lucid light-mode for \
-  atinit"ZINIT[COMPINIT_OPTS]=-i; zpcompinit; zpcdreplay" \
+  atinit"_zshrc_compinit; zicdreplay" \
     zdharma-continuum/fast-syntax-highlighting \
   atload"_zsh_autosuggest_start" \
     zsh-users/zsh-autosuggestions \
