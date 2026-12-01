@@ -307,5 +307,71 @@ class DecodeGifTest(unittest.TestCase):
             pokemon_shader.decode_gif(bytes(gif))
 
 
+def sprite_gif(side, colored, palette):
+    pixels = filled(side, 0)
+    for position, index in colored.items():
+        pixels[position] = index
+    return make_gif(side, [{"pixels": pixels, "transparent": 0}], [WHITE, *palette])
+
+
+class BuildSpeciesTest(unittest.TestCase):
+    # Equivalence Class: walk and idle frames with overlapping colors — one palette, one index for each color
+    def test_walk_and_idle_share_one_palette(self):
+        walk = sprite_gif(8, {0: 1, 1: 2}, [RED, GREEN])
+        idle = sprite_gif(8, {0: 1, 2: 2}, [GREEN, BLUE])
+
+        species = pokemon_shader.build_species("pikachu", walk, idle)
+
+        self.assertEqual(species.side, 8)
+        self.assertEqual(species.palette, (RED, GREEN, BLUE))
+        self.assertEqual(species.walk, ((1, 2) + (0,) * 62,))
+        self.assertEqual(species.idle, ((2, 0, 3) + (0,) * 61,))
+
+    # Equivalence Class: a sprite with exactly 15 colors — accepted
+    def test_fifteen_colors_fit(self):
+        palette = [(value, 0, 0) for value in range(1, 16)]
+        walk = sprite_gif(8, {position: position + 1 for position in range(15)}, palette)
+
+        species = pokemon_shader.build_species("pikachu", walk, walk)
+
+        self.assertEqual(len(species.palette), 15)
+
+    # Equivalence Class: a sprite with 16 colors across walk and idle — ShaderError that names the sprite
+    def test_sixteen_colors_are_rejected(self):
+        walk = sprite_gif(8, {position: position + 1 for position in range(15)}, [(value, 0, 0) for value in range(1, 16)])
+        idle = sprite_gif(8, {0: 1}, [BLUE])
+
+        with self.assertRaisesRegex(ShaderError, "pikachu.*16 colors"):
+            pokemon_shader.build_species("pikachu", walk, idle)
+
+    # Equivalence Class: walk and idle canvases of different sizes — ShaderError that names the sprite
+    def test_walk_and_idle_of_different_sizes_are_rejected(self):
+        walk = sprite_gif(8, {0: 1}, [RED])
+        idle = sprite_gif(16, {0: 1}, [RED])
+
+        with self.assertRaisesRegex(ShaderError, "pikachu"):
+            pokemon_shader.build_species("pikachu", walk, idle)
+
+    # Equivalence Class: an animation that does not decode — ShaderError that names the sprite and the animation
+    def test_decode_failure_names_the_sprite_and_the_animation(self):
+        walk = sprite_gif(8, {0: 1}, [RED])
+
+        with self.assertRaisesRegex(ShaderError, "eevee.*idle"):
+            pokemon_shader.build_species("eevee", walk, b"not a gif")
+
+
+class PackFramesTest(unittest.TestCase):
+    # Equivalence Class: eight pixels — one word with the first pixel in the lowest four bits
+    def test_eight_pixels_fill_one_word_from_the_low_bits(self):
+        self.assertEqual(pokemon_shader.pack_frames([(1, 2, 3, 4, 5, 6, 7, 8)]), [0x87654321])
+
+    # Equivalence Class: several frames — words in frame order, then pixel order
+    def test_frames_follow_each_other(self):
+        first = (1,) + (0,) * 15
+        second = (0,) * 8 + (15,) + (0,) * 7
+
+        self.assertEqual(pokemon_shader.pack_frames([first, second]), [0x1, 0x0, 0x0, 0xF])
+
+
 if __name__ == "__main__":
     unittest.main()

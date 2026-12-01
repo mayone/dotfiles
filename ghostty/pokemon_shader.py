@@ -1,13 +1,57 @@
 #!/usr/bin/env python3
 import struct
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 
 MAX_SIDE = 96
+MAX_COLORS = 15
 
-Pixel = tuple[int, int, int] | None
+Color = tuple[int, int, int]
+Pixel = Color | None
 
 
 class ShaderError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class Species:
+    side: int
+    walk: tuple[tuple[int, ...], ...]
+    idle: tuple[tuple[int, ...], ...]
+    palette: tuple[Color, ...]
+
+
+def build_species(name: str, walk_gif: bytes, idle_gif: bytes) -> Species:
+    colors: dict[Color, int] = {}
+    sides = []
+    animations = []
+    for kind, data in (("walk", walk_gif), ("idle", idle_gif)):
+        try:
+            side, frames = decode_gif(data)
+        except ShaderError as error:
+            raise ShaderError(f"{name}: {kind} sprite: {error}") from error
+        sides.append(side)
+        animations.append(tuple(
+            tuple(0 if pixel is None else colors.setdefault(pixel, len(colors) + 1) for pixel in frame)
+            for frame in frames
+        ))
+    if sides[0] != sides[1]:
+        raise ShaderError(f"{name}: the walk sprite is {sides[0]} pixels wide and the idle sprite is {sides[1]}")
+    if len(colors) > MAX_COLORS:
+        raise ShaderError(f"{name}: {len(colors)} colors, a sprite can have {MAX_COLORS}")
+    return Species(sides[0], animations[0], animations[1], tuple(colors))
+
+
+def pack_frames(frames: Iterable[Sequence[int]]) -> list[int]:
+    words = []
+    for frame in frames:
+        for start in range(0, len(frame), 8):
+            word = 0
+            for offset, value in enumerate(frame[start:start + 8]):
+                word |= value << (4 * offset)
+            words.append(word)
+    return words
 
 
 def decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
