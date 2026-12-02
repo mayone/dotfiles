@@ -861,6 +861,112 @@ class DownloadTest(unittest.TestCase):
             sprite_shader.download("http://127.0.0.1:1/sprite.gif")
 
 
+GH_URL = "https://api.github.com/repos/someone/sprites/contents/sprites/bunny/walk.gif?ref=" + "a" * 40
+GH_NOT_FOUND = (1, b'{"message":"Not Found"}', b"gh: Not Found (HTTP 404)\n")
+
+
+class FakeGh:
+    def __init__(self, *results):
+        self.results = list(results)
+        self.commands = []
+        self.options = []
+
+    def __call__(self, command, **options):
+        self.commands.append(command)
+        self.options.append(options)
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        returncode, stdout, stderr = result
+        return subprocess.CompletedProcess(command, returncode, stdout, stderr)
+
+
+class GhDownloadTest(unittest.TestCase):
+    # Equivalence Class: gh prints the file — its bytes, asked for with the raw media type and a timeout
+    def test_file_comes_back_as_bytes(self):
+        gh = FakeGh((0, b"GIF89a", b""))
+
+        data = sprite_shader.gh_download(GH_URL, executable="gh", run=gh)
+
+        self.assertEqual(data, b"GIF89a")
+        self.assertEqual(gh.commands, [["gh", "api", "-H", "Accept: application/vnd.github.raw", GH_URL]])
+        self.assertIs(gh.options[0]["capture_output"], True)
+        self.assertEqual(gh.options[0]["timeout"], sprite_shader.GH_TIMEOUT)
+
+    # Equivalence Class: 404 for the file in a repository that gh can read — None, after one look at the repository
+    def test_missing_file_in_a_readable_repository_is_none(self):
+        gh = FakeGh(GH_NOT_FOUND, (0, b"{}", b""))
+
+        self.assertIsNone(sprite_shader.gh_download(GH_URL, executable="gh", run=gh))
+        self.assertEqual(gh.commands[1], ["gh", "api", "repos/someone/sprites"])
+
+    # Equivalence Class: 404 for the file and for its repository — SourceUnavailable that names the repository
+    def test_unreadable_repository_is_unavailable(self):
+        gh = FakeGh(GH_NOT_FOUND, GH_NOT_FOUND)
+
+        with self.assertRaisesRegex(sprite_shader.SourceUnavailable, "someone/sprites"):
+            sprite_shader.gh_download(GH_URL, executable="gh", run=gh)
+
+    # Equivalence Class: gh without a login, exit 4 — SourceUnavailable that says gh auth login, after one call
+    def test_missing_login_is_unavailable(self):
+        gh = FakeGh((4, b"", b"To get started with GitHub CLI, please run:  gh auth login\n"))
+
+        with self.assertRaisesRegex(sprite_shader.SourceUnavailable, "gh auth login"):
+            sprite_shader.gh_download(GH_URL, executable="gh", run=gh)
+
+        self.assertEqual(len(gh.commands), 1)
+
+    # Equivalence Class: no gh on the PATH — SourceUnavailable, and nothing runs
+    def test_missing_gh_is_unavailable(self):
+        gh = FakeGh()
+
+        with mock.patch.object(sprite_shader.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(sprite_shader.SourceUnavailable, "PATH"):
+                sprite_shader.gh_download(GH_URL, run=gh)
+
+        self.assertEqual(gh.commands, [])
+
+    # Equivalence Class: gh found on the PATH — that executable runs
+    def test_gh_of_the_path_runs(self):
+        gh = FakeGh((0, b"GIF89a", b""))
+
+        with mock.patch.object(sprite_shader.shutil, "which", return_value="/opt/bin/gh"):
+            sprite_shader.gh_download(GH_URL, run=gh)
+
+        self.assertEqual(gh.commands[0][0], "/opt/bin/gh")
+
+    # Equivalence Class: another HTTP error for the file, or for the repository after a 404 — ShaderError with the words of gh, not SourceUnavailable
+    def test_other_failures_are_errors(self):
+        server_error = (1, b"", b"gh: Server Error (HTTP 500)\n")
+        for results in ((server_error,), (GH_NOT_FOUND, server_error)):
+            with self.subTest(calls=len(results)):
+                with self.assertRaisesRegex(ShaderError, "HTTP 500") as caught:
+                    sprite_shader.gh_download(GH_URL, executable="gh", run=FakeGh(*results))
+
+                self.assertNotIsInstance(caught.exception, sprite_shader.SourceUnavailable)
+                self.assertIn(GH_URL, str(caught.exception))
+
+    # Equivalence Class: gh that runs too long or cannot start — ShaderError that names the URL
+    def test_timeout_and_os_errors_are_errors(self):
+        for failure in (subprocess.TimeoutExpired("gh", 20), OSError("boom")):
+            with self.subTest(failure=type(failure).__name__):
+                with self.assertRaisesRegex(ShaderError, "repos/someone/sprites") as caught:
+                    sprite_shader.gh_download(GH_URL, executable="gh", run=FakeGh(failure))
+
+                self.assertNotIsInstance(caught.exception, sprite_shader.SourceUnavailable)
+
+    # Equivalence Class: a file over the download limit — ShaderError
+    def test_oversized_file_is_an_error(self):
+        gh = FakeGh((0, b"x" * (sprite_shader.MAX_DOWNLOAD_BYTES + 1), b""))
+
+        with self.assertRaisesRegex(ShaderError, "more than"):
+            sprite_shader.gh_download(GH_URL, executable="gh", run=gh)
+
+    # Equivalence Class: SourceUnavailable — a ShaderError, so callers that catch ShaderError still see it
+    def test_unavailable_is_a_shader_error(self):
+        self.assertTrue(issubclass(sprite_shader.SourceUnavailable, ShaderError))
+
+
 TINY = sprite_shader.Species(
     side=8,
     walk=((1, 2, 3, 4, 5, 6, 7, 8) + (0,) * 56,),

@@ -23,6 +23,9 @@ SPRITE_NAME = re.compile(r"[A-Za-z0-9_]+")
 GENERATION_NAME = re.compile(r"[A-Za-z0-9_-]+")
 GHOSTTY_APP = "/Applications/Ghostty.app/Contents/MacOS/ghostty"
 MAX_DOWNLOAD_BYTES = 1 << 20
+GH_TIMEOUT = 20
+GH_NOT_LOGGED_IN = 4
+GH_NOT_FOUND = "(HTTP 404)"
 DOWNLOAD_WORKERS = 8
 GIF_SIGNATURES = (b"GIF87a", b"GIF89a")
 GIF_EXTENSION = 0x21
@@ -40,6 +43,10 @@ Pixel = Color | None
 
 
 class ShaderError(Exception):
+    pass
+
+
+class SourceUnavailable(ShaderError):
     pass
 
 
@@ -195,6 +202,53 @@ def download(url: str) -> bytes | None:
     if len(data) > MAX_DOWNLOAD_BYTES:
         raise ShaderError(f"cannot download {url}: more than {MAX_DOWNLOAD_BYTES} bytes")
     return data
+
+
+def gh_download(
+    url: str,
+    *,
+    executable: str | None = None,
+    run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> bytes | None:
+    gh = executable or shutil.which("gh")
+    if gh is None:
+        raise SourceUnavailable("gh is not on the PATH")
+    result = _run_gh(run, [gh, "api", "-H", "Accept: application/vnd.github.raw", url], url)
+    if result.returncode == 0:
+        if len(result.stdout) > MAX_DOWNLOAD_BYTES:
+            raise ShaderError(f"cannot download {url}: more than {MAX_DOWNLOAD_BYTES} bytes")
+        return result.stdout
+    if not _gh_found_nothing(result):
+        raise ShaderError(f"cannot download {url}: {_gh_reason(result)}")
+    _, _, path = url.partition("/repos/")
+    repository = "/".join(path.split("/")[:2])
+    probe = _run_gh(run, [gh, "api", f"repos/{repository}"], url)
+    if probe.returncode == 0:
+        return None
+    if _gh_found_nothing(probe):
+        raise SourceUnavailable(f"gh cannot read {repository}: it is private or does not exist")
+    raise ShaderError(f"cannot download {url}: {_gh_reason(probe)}")
+
+
+def _run_gh(
+    run: Callable[..., subprocess.CompletedProcess], command: Sequence[str], url: str
+) -> subprocess.CompletedProcess:
+    try:
+        result = run(command, capture_output=True, timeout=GH_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ShaderError(f"cannot download {url}: {str(error) or type(error).__name__}") from error
+    if result.returncode == GH_NOT_LOGGED_IN:
+        raise SourceUnavailable("gh is not logged in: run gh auth login, then ghostty/apply.sh again")
+    return result
+
+
+def _gh_found_nothing(result: subprocess.CompletedProcess) -> bool:
+    return GH_NOT_FOUND in result.stderr.decode(errors="replace")
+
+
+def _gh_reason(result: subprocess.CompletedProcess) -> str:
+    lines = [line.strip() for line in result.stderr.decode(errors="replace").splitlines() if line.strip()]
+    return lines[0] if lines else f"gh exited with {result.returncode}"
 
 
 def write_atomically(path: Path, data: bytes) -> None:
