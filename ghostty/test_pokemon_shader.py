@@ -10,6 +10,7 @@ from test_sprite_shader import RED, sprite_gif
 
 COMMIT = "bc761cd4582d5d22072c42bd00f9f18900d464aa"
 MEDIA = f"https://raw.githubusercontent.com/jakobhoeg/vscode-pokemon/{COMMIT}/media"
+ITEM_COMMIT = "97d1af6e69e0ca7b988526c1722d4e7f63ab5790"
 
 
 class PokemonThemeTest(unittest.TestCase):
@@ -34,6 +35,18 @@ class PokemonThemeTest(unittest.TestCase):
         )
         self.assertEqual(theme.source.page, f"https://github.com/jakobhoeg/vscode-pokemon/tree/{COMMIT}/media")
         self.assertIs(theme.source.download, sprite_shader.download)
+
+    # Equivalence Class: the balls of the theme — the item icons of the pinned PokeAPI/sprites commit
+    def test_balls_are_the_pinned_item_icons(self):
+        balls = pokemon_shader.POKEMON.balls
+
+        self.assertEqual(balls.commit, ITEM_COMMIT)
+        self.assertEqual(
+            balls.urls,
+            (f"https://raw.githubusercontent.com/PokeAPI/sprites/{ITEM_COMMIT}/sprites/items/{{name}}.png",),
+        )
+        self.assertEqual(balls.page, f"https://github.com/PokeAPI/sprites/tree/{ITEM_COMMIT}/sprites/items")
+        self.assertIs(balls.download, sprite_shader.download)
 
     # Equivalence Class: the pokemon.toml of this repository — loads with at least one generation
     def test_repository_config_loads(self):

@@ -86,6 +86,7 @@ class Theme:
     sprites: str
     group: str
     source: Source | None
+    balls: Source | None = None
 
 
 @dataclass(frozen=True)
@@ -218,6 +219,23 @@ def fetch_sprites(
         write_atomically(idle_path, idle)
         return walk, idle
     raise ShaderError(f"{name}: not in the sprite source, see the names at {source.page}")
+
+
+def fetch_ball(name: str, cache_dir: Path, download: Callable[[str], bytes | None], source: Source) -> bytes:
+    path = cache_dir / f"{name}.png"
+    if path.is_file():
+        return path.read_bytes()
+    icon = None
+    for url in source.urls:
+        icon = download(url.format(name=name))
+        if icon is not None:
+            break
+    if icon is None:
+        raise ShaderError(f"{name}: not in the item source, see the names at {source.page}")
+    build_ball(name, icon)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    write_atomically(path, icon)
+    return icon
 
 
 def download(url: str) -> bytes | None:
@@ -867,6 +885,11 @@ def write_shaders(shaders: Mapping[str, str], out_dir: Path, theme: Theme) -> No
 def default_cache_dir(theme: Theme, commit: str) -> Path:
     cache_home = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
     return Path(cache_home) / "dotfiles" / f"{theme.name}-sprites" / commit
+
+
+def default_ball_cache_dir(theme: Theme, commit: str) -> Path:
+    cache_home = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(cache_home) / "dotfiles" / f"{theme.name}-items" / commit
 
 
 def main(

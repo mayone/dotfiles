@@ -33,7 +33,15 @@ POKEMON_SOURCE = sprite_shader.Source(
     page=f"https://github.com/jakobhoeg/vscode-pokemon/tree/{COMMIT}/media",
     download=sprite_shader.download,
 )
-THEME = sprite_shader.Theme("pokemon", "Pokémon", "Pokémon", "Pokémon", "generation", POKEMON_SOURCE)
+ITEM_COMMIT = "97d1af6e69e0ca7b988526c1722d4e7f63ab5790"
+ITEMS = f"https://raw.githubusercontent.com/PokeAPI/sprites/{ITEM_COMMIT}/sprites/items"
+BALL_SOURCE = sprite_shader.Source(
+    commit=ITEM_COMMIT,
+    urls=(f"{ITEMS}/{{name}}.png",),
+    page=f"https://github.com/PokeAPI/sprites/tree/{ITEM_COMMIT}/sprites/items",
+    download=sprite_shader.download,
+)
+THEME = sprite_shader.Theme("pokemon", "Pokémon", "Pokémon", "Pokémon", "generation", POKEMON_SOURCE, BALL_SOURCE)
 OTHER = sprite_shader.Theme("miffy", "Miffy", "character", "characters", "group", POKEMON_SOURCE)
 GITHUB = sprite_shader.Theme("miffy", "Miffy", "character", "characters", "group", None)
 SHA = "a" * 40
@@ -1416,6 +1424,96 @@ class BuildBallTest(unittest.TestCase):
             sprite_shader.build_ball("poke-ball", b"<html>404</html>")
         with self.assertRaisesRegex(ShaderError, "strange-ball.*unsupported icon size 33x33"):
             sprite_shader.build_ball("strange-ball", icon_png(33, 33, {(0, 0): 1}, [RED]))
+
+
+BALL_PNG = icon_png(4, 4, {(1, 1): 1}, [RED])
+
+
+class FetchBallTest(unittest.TestCase):
+    def setUp(self):
+        self.cache = Path(self.enterContext(tempfile.TemporaryDirectory())) / "cache"
+        self.requested = []
+
+    def downloader(self, files):
+        def download(url):
+            self.requested.append(url)
+            return files.get(url)
+
+        return download
+
+    # Equivalence Class: an icon in the cache — returned without a download
+    def test_cached_icon_needs_no_download(self):
+        self.cache.mkdir()
+        (self.cache / "poke-ball.png").write_bytes(b"cached")
+
+        icon = sprite_shader.fetch_ball("poke-ball", self.cache, self.downloader({}), BALL_SOURCE)
+
+        self.assertEqual(icon, b"cached")
+        self.assertEqual(self.requested, [])
+
+    # Equivalence Class: an icon that only the source has — downloaded from the pinned commit and saved in the cache
+    def test_icon_comes_from_the_pinned_commit(self):
+        files = {f"{ITEMS}/poke-ball.png": BALL_PNG}
+
+        icon = sprite_shader.fetch_ball("poke-ball", self.cache, self.downloader(files), BALL_SOURCE)
+
+        self.assertEqual(icon, BALL_PNG)
+        self.assertEqual(self.requested, [f"{ITEMS}/poke-ball.png"])
+        self.assertEqual((self.cache / "poke-ball.png").read_bytes(), BALL_PNG)
+
+    # Equivalence Class: a source with two addresses, the icon at the second — tried in order, taken from the second
+    def test_icon_comes_from_the_first_address_that_has_it(self):
+        source = sprite_shader.Source("abc", ("https://one/{name}.png", "https://two/{name}.png"), "page", None)
+        files = {"https://two/poke-ball.png": BALL_PNG}
+
+        icon = sprite_shader.fetch_ball("poke-ball", self.cache, self.downloader(files), source)
+
+        self.assertEqual(icon, BALL_PNG)
+        self.assertEqual(self.requested, ["https://one/poke-ball.png", "https://two/poke-ball.png"])
+
+    # Equivalence Class: a name that the source does not have — ShaderError with the name and the page of names, nothing cached
+    def test_unknown_ball_is_rejected(self):
+        page = "tree/97d1af6e69e0ca7b988526c1722d4e7f63ab5790/sprites/items"
+
+        with self.assertRaisesRegex(ShaderError, f"pokee-ball.*{page}"):
+            sprite_shader.fetch_ball("pokee-ball", self.cache, self.downloader({}), BALL_SOURCE)
+
+        self.assertFalse(self.cache.exists())
+
+    # Equivalence Class: a download that is not a usable icon — ShaderError that names the ball, nothing cached
+    def test_download_that_is_no_icon_is_not_cached(self):
+        for damaged in (b"<html>404</html>", BALL_PNG[:40], icon_png(33, 33, {(0, 0): 1}, [RED])):
+            with self.subTest(damaged=damaged[:16]):
+                files = {f"{ITEMS}/poke-ball.png": damaged}
+
+                with self.assertRaisesRegex(ShaderError, "poke-ball"):
+                    sprite_shader.fetch_ball("poke-ball", self.cache, self.downloader(files), BALL_SOURCE)
+
+                self.assertFalse((self.cache / "poke-ball.png").exists())
+
+    # Equivalence Class: a download that fails — the error reaches the caller, nothing cached
+    def test_download_failure_leaves_no_cache(self):
+        def download(url):
+            raise ShaderError("offline")
+
+        with self.assertRaisesRegex(ShaderError, "offline"):
+            sprite_shader.fetch_ball("poke-ball", self.cache, download, BALL_SOURCE)
+
+        self.assertFalse(self.cache.exists())
+
+    # Equivalence Class: XDG_CACHE_HOME set, or empty — the items of a theme and commit under it, or under ~/.cache
+    def test_default_cache_follows_the_xdg_cache_home(self):
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": "/xdg", "HOME": "/home/ash"}):
+            self.assertEqual(
+                sprite_shader.default_ball_cache_dir(THEME, "abc"), Path("/xdg/dotfiles/pokemon-items/abc")
+            )
+            self.assertEqual(
+                sprite_shader.default_ball_cache_dir(OTHER, "abc"), Path("/xdg/dotfiles/miffy-items/abc")
+            )
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": "", "HOME": "/home/ash"}):
+            self.assertEqual(
+                sprite_shader.default_ball_cache_dir(THEME, "abc"), Path("/home/ash/.cache/dotfiles/pokemon-items/abc")
+            )
 
 
 TINY = sprite_shader.Species(
