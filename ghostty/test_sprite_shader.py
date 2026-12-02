@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import dataclasses
 import http.server
 import io
 import os
@@ -1746,6 +1747,195 @@ class RenderShaderTest(unittest.TestCase):
                 result = subprocess.run(["glslangValidator", str(source)], capture_output=True, text=True)
 
                 self.assertEqual(result.returncode, 0, result.stdout)
+
+
+def floats(text):
+    return [float(value) for value in re.findall(r"(?<![A-Za-z\d.])-?\d+\.\d+", text)]
+
+
+def ball_words(shader):
+    return [int(value, 16) for value in re.findall(r"0x([0-9A-Fa-f]+)u", array(shader, "BALL_PIX"))]
+
+
+def ball_colors(shader):
+    return [
+        tuple(round(float(part) * 255) for part in match)
+        for match in re.findall(r"vec3\(([\d.]+), ([\d.]+), ([\d.]+)\)", array(shader, "BALL_PAL"))
+    ]
+
+
+def ball(box, rows, palette):
+    left, _, top, _ = box
+    pixels = [0] * (32 * 32)
+    for y, row in enumerate(rows):
+        for x, index in enumerate(row):
+            pixels[(top + y) * 32 + left + x] = index
+    return sprite_shader.Ball(tuple(pixels), tuple(palette), box)
+
+
+DOT = ball((15, 16, 15, 16), [(1, 1), (1, 1)], [RED])
+BAR = ball((14, 17, 15, 16), [(1, 2, 1, 2), (2, 1, 2, 1)], [GREEN, BLUE])
+BALL_KINDS = {"dot": DOT, "bar": BAR}
+
+
+def render_balls(
+    names=("dot", "bar"),
+    walk=("tiny",),
+    fly=(),
+    platform=LINUX,
+    generation="kanto",
+    kinds=BALL_KINDS,
+    species=SPECIES,
+    **settings,
+):
+    config = dataclasses.replace(SETTINGS, balls=tuple(names), **settings)
+    return sprite_shader.render_shader(
+        sprite_shader.Generation(generation, walk, fly), species, config, platform, THEME, kinds
+    )
+
+
+def wobbling_kind(order, place, kicked, changes):
+    position = changes % max(len(order) - 1, 1)
+    if len(order) > 1 and position >= place[kicked]:
+        position += 1
+    return order[position]
+
+
+class RenderBallsTest(unittest.TestCase):
+    # Equivalence Class: a config without balls — no ball constant, array, or function in the shader
+    def test_shader_without_balls_has_no_ball_code(self):
+        shader = render(("tiny",), ())
+
+        for word in ("BALL", "WOBBLE", "CHASE", "SCENE", "BLOCK"):
+            with self.subTest(word=word):
+                self.assertNotIn(word, shader)
+
+    # Equivalence Class: two balls with the default ball settings — the count, the settings, and the values derived from them
+    def test_ball_settings_become_constants(self):
+        shader = render_balls()
+
+        self.assertEqual(constant(shader, "BALLS"), "2")
+        self.assertEqual(float(constant(shader, "WOBBLE")), 11.0)
+        self.assertEqual(float(constant(shader, "CHASE")), 9.0)
+        self.assertEqual(constant(shader, "SCENE_CHANGES"), "27")
+        self.assertEqual(float(constant(shader, "CHASE_START")), 18.0)
+
+    # Equivalence Class: a swap of 0.45, 2.25, 2.5, and 2.75 wobbles — a scene of 1, 2, 3, and 3 changes
+    def test_scene_is_a_whole_number_of_changes(self):
+        for swap, changes in ((5.0, "1"), (9.0, "2"), (10.0, "3"), (11.0, "3")):
+            with self.subTest(swap=swap):
+                wobble = 11.0 if swap == 5.0 else 4.0
+
+                self.assertEqual(constant(render_balls(wobble=wobble, swap=swap), "SCENE_CHANGES"), changes)
+
+    # Equivalence Class: another chase setting — the chase clock starts two chase segments ahead
+    def test_chase_starts_two_segments_ahead(self):
+        self.assertEqual(float(constant(render_balls(chase=2.5), "CHASE_START")), 5.0)
+
+    # Equivalence Class: two generation names — the CRC-32 of each name as the seed, and a wobble start below one wobble
+    def test_seed_comes_from_the_generation_name(self):
+        kanto = render_balls()
+        johto = render_balls(generation="johto")
+
+        self.assertEqual(constant(kanto, "BALL_SEED"), "2135754550u")
+        self.assertEqual(constant(johto, "BALL_SEED"), "2793350407u")
+        self.assertAlmostEqual(float(constant(kanto, "WOBBLE_START")), 6.05)
+        self.assertAlmostEqual(float(constant(johto, "WOBBLE_START")), 4.477)
+
+    # Equivalence Class: balls with different content boxes — the union as the shared box, and each box in list order
+    def test_shared_box_is_the_union_of_the_boxes(self):
+        shader = render_balls()
+
+        self.assertEqual(floats(constant(shader, "SHARED_BOX")), [14.0, 17.0, 15.0, 16.0])
+        self.assertEqual(
+            [constant(shader, name) for name in ("BLOCK_LEFT", "BLOCK_TOP", "BLOCK_WIDTH", "BLOCK_HEIGHT")],
+            ["14", "15", "4", "2"],
+        )
+        self.assertEqual(floats(array(shader, "BALL_BOX")), [15.0, 16.0, 15.0, 16.0, 14.0, 17.0, 15.0, 16.0])
+
+    # Equivalence Class: the pixels of each ball inside the shared box — packed row by row, one word for eight pixels
+    def test_ball_pixels_are_packed_inside_the_shared_box(self):
+        shader = render_balls()
+
+        self.assertEqual(constant(shader, "BALL_WORDS"), "1")
+        self.assertEqual(ball_words(shader), [0x01100110, 0x12122121])
+
+    # Equivalence Class: a shared box of nine pixels — two words for each ball, the ninth pixel in the low bits of the second
+    def test_block_that_does_not_fill_a_word_is_padded(self):
+        square = ball((14, 16, 14, 16), [(1, 0, 0), (0, 0, 0), (0, 0, 2)], [RED, GREEN])
+
+        shader = render_balls(names=("square", "other"), kinds={"square": square, "other": square})
+
+        self.assertEqual(constant(shader, "BALL_WORDS"), "2")
+        self.assertEqual(ball_words(shader), [0x1, 0x2, 0x1, 0x2])
+
+    # Equivalence Class: ball palettes — sixteen entries for each ball, entry 0 unused, then the colors
+    def test_each_ball_has_sixteen_palette_entries(self):
+        palette = ball_colors(render_balls())
+
+        self.assertEqual(len(palette), 32)
+        self.assertEqual(palette[1], RED)
+        self.assertEqual(palette[17:19], [GREEN, BLUE])
+
+    # Equivalence Class: idle frames with pixels at different places, a walk frame that is full — the box around the idle pixels
+    def test_chaser_box_covers_every_idle_frame(self):
+        first = [0] * 64
+        first[3 * 8 + 2] = 1
+        second = [0] * 64
+        second[6 * 8 + 5] = 1
+        walker = sprite_shader.Species(side=8, walk=((1,) * 64,), idle=(tuple(first), tuple(second)), palette=(RED,))
+
+        shader = render_balls(walk=("walker", "tiny"), species={"walker": walker, "tiny": TINY})
+
+        self.assertEqual(sprite_shader.idle_box(walker), (2, 5, 3, 6))
+        self.assertEqual(floats(constant(shader, "CHASER_BOX")), [2.0, 5.0, 3.0, 6.0])
+
+    # Equivalence Class: no walker, so the first flyer chases — the idle box of that flyer
+    def test_first_flyer_chases_without_a_walker(self):
+        self.assertEqual(floats(constant(render_balls(walk=(), fly=("tiny", "large")), "CHASER_BOX")), [0.0] * 4)
+
+    # Equivalence Class: a first sprite whose idle frames are transparent — the whole canvas as its box
+    def test_chaser_without_idle_pixels_takes_the_whole_canvas(self):
+        self.assertEqual(sprite_shader.idle_box(LARGE), (0, 15, 0, 15))
+        self.assertEqual(floats(constant(render_balls(walk=("large", "tiny")), "CHASER_BOX")), [0.0, 15.0, 0.0, 15.0])
+
+    # Equivalence Class: four balls in two generations — another order for each generation, and its inverse
+    def test_ball_order_follows_the_generation(self):
+        names = ("a", "b", "c", "d")
+        kinds = {name: DOT for name in names}
+
+        kanto = render_balls(names=names, kinds=kinds)
+        johto = render_balls(names=names, kinds=kinds, generation="johto")
+
+        self.assertEqual(sprite_shader.ball_order("kanto", names), [3, 2, 0, 1])
+        self.assertEqual((integers(kanto, "BALL_ORDER"), integers(kanto, "BALL_PLACE")), ([3, 2, 0, 1], [2, 3, 1, 0]))
+        self.assertEqual((integers(johto, "BALL_ORDER"), integers(johto, "BALL_PLACE")), ([1, 2, 3, 0], [3, 0, 1, 2]))
+
+    # Equivalence Class: 1, 2, 3, and 38 balls, each one kicked in turn — the wobbling ball is another kind, and K - 1 changes in a row show K - 1 kinds
+    def test_wobbling_ball_takes_turns_through_the_other_kinds(self):
+        for count in (1, 2, 3, 38):
+            names = tuple(f"ball-{index}" for index in range(count))
+            shader = render_balls(names=names, kinds={name: DOT for name in names})
+            order = integers(shader, "BALL_ORDER")
+            place = integers(shader, "BALL_PLACE")
+            self.assertEqual(sorted(order), list(range(count)))
+            self.assertEqual([order[position] for position in place], list(range(count)))
+            for kicked in range(count):
+                kinds = [wobbling_kind(order, place, kicked, changes) for changes in range(3 * count)]
+                with self.subTest(count=count, kicked=kicked):
+                    if count == 1:
+                        self.assertEqual(set(kinds), {0})
+                        continue
+                    self.assertNotIn(kicked, kinds)
+                    for start in range(2 * count):
+                        self.assertEqual(len(set(kinds[start:start + count - 1])), count - 1)
+
+    # Equivalence Class: macOS with balls — native colors, Y axis down, and the same ball data
+    def test_macos_platform_keeps_the_ball_data(self):
+        shader = render_balls(platform=MACOS)
+
+        self.assertEqual((constant(shader, "LINEAR"), constant(shader, "Y_DOWN")), ("false", "true"))
+        self.assertEqual(ball_words(shader), [0x01100110, 0x12122121])
 
 
 class WriteShadersTest(unittest.TestCase):

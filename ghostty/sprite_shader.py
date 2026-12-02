@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import http.client
 import os
 import re
@@ -658,10 +659,7 @@ def build_ball(name: str, png: bytes) -> Ball:
     opaque = [(index % width, index // width) for index, pixel in enumerate(decoded) if pixel is not None]
     if not opaque:
         raise ShaderError(f"{name}: icon without pixels")
-    left = min(x for x, _ in opaque)
-    right = max(x for x, _ in opaque)
-    top = min(y for _, y in opaque)
-    bottom = max(y for _, y in opaque)
+    left, right, top, bottom = _bounds(opaque)
     first_column = (BALL_CELL - (right - left + 1)) // 2
     first_row = (BALL_CELL - (bottom - top + 1)) // 2
 
@@ -740,7 +738,7 @@ const float SEGMENT_FACTOR_SPREAD = 0.5;
 const float LONGEST_WALK_SHARE = 0.9;
 const float BACKGROUND_MATCH = 0.02;
 const float BACKGROUND_MISMATCH = 0.08;
-
+{ball_constants}
 const int SPECIES_OF[SPRITES] = int[SPRITES]({species_of});
 const int SIDE[SPECIES] = int[SPECIES]({sides});
 const int FIRST_WORD[SPECIES] = int[SPECIES]({first_words});
@@ -754,7 +752,7 @@ const vec3 PAL[SPECIES * 16] = vec3[SPECIES * 16](
 const uint PIX[{words}] = uint[{words}](
 {pixels}
 );
-
+{ball_data}
 uint pcgHash(uint value) {{
     uint state = value * 747796405u + 2891336453u;
     uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
@@ -848,13 +846,112 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
 """
 
 
+BALL_CONSTANTS = """
+const int BALLS = {balls};
+const float WOBBLE = {wobble};
+const float CHASE = {chase};
+const int SCENE_CHANGES = {scene_changes};
+const float WOBBLE_START = {wobble_start};
+const float CHASE_START = {chase_start};
+const uint BALL_SEED = {seed}u;
+const int BLOCK_LEFT = {block_left};
+const int BLOCK_TOP = {block_top};
+const int BLOCK_WIDTH = {block_width};
+const int BLOCK_HEIGHT = {block_height};
+const int BALL_WORDS = {ball_words};
+const vec4 SHARED_BOX = {shared_box};
+const vec4 CHASER_BOX = {chaser_box};
+"""
+
+BALL_DATA = """
+const int BALL_ORDER[BALLS] = int[BALLS]({order});
+const int BALL_PLACE[BALLS] = int[BALLS]({place});
+
+const vec4 BALL_BOX[BALLS] = vec4[BALLS](
+{boxes}
+);
+
+const vec3 BALL_PAL[BALLS * 16] = vec3[BALLS * 16](
+{palette}
+);
+
+const uint BALL_PIX[BALLS * BALL_WORDS] = uint[BALLS * BALL_WORDS](
+{pixels}
+);
+"""
+
+Box = tuple[int, int, int, int]
+
+
+def ball_order(generation: str, names: Sequence[str]) -> list[int]:
+    keys = [hashlib.sha256(f"{generation}:{name}".encode()).digest() for name in names]
+    return sorted(range(len(names)), key=lambda index: (keys[index], index))
+
+
+def idle_box(species: Species) -> Box:
+    side = species.side
+    opaque = [(index % side, index // side) for frame in species.idle for index, value in enumerate(frame) if value]
+    return _bounds(opaque) if opaque else (0, side - 1, 0, side - 1)
+
+
+def _bounds(points: Sequence[tuple[int, int]]) -> Box:
+    columns = [x for x, _ in points]
+    rows = [y for _, y in points]
+    return min(columns), max(columns), min(rows), max(rows)
+
+
+def _render_balls(generation: Generation, chaser: Species, config: Config, balls: Mapping[str, Ball]) -> dict[str, str]:
+    kinds = [balls[name] for name in config.balls]
+    left = min(kind.box[0] for kind in kinds)
+    right = max(kind.box[1] for kind in kinds)
+    top = min(kind.box[2] for kind in kinds)
+    bottom = max(kind.box[3] for kind in kinds)
+    palette: list[Color] = []
+    words: list[int] = []
+    for kind in kinds:
+        palette += [(0, 0, 0), *kind.palette, *[(0, 0, 0)] * (MAX_COLORS - len(kind.palette))]
+        block = [kind.pixels[y * BALL_CELL + x] for y in range(top, bottom + 1) for x in range(left, right + 1)]
+        words += pack_frames([block])
+    seed = zlib.crc32(generation.name.encode())
+    order = ball_order(generation.name, config.balls)
+    constants = BALL_CONSTANTS.format(
+        balls=len(kinds),
+        wobble=repr(config.wobble),
+        chase=repr(config.chase),
+        scene_changes=max(1, int(config.swap / config.wobble + 0.5)),
+        wobble_start=repr(round(seed % 1000 / 1000 * config.wobble, 4)),
+        chase_start=repr(2 * config.chase),
+        seed=seed,
+        block_left=left,
+        block_top=top,
+        block_width=right - left + 1,
+        block_height=bottom - top + 1,
+        ball_words=len(words) // len(kinds),
+        shared_box=_glsl_box((left, right, top, bottom)),
+        chaser_box=_glsl_box(idle_box(chaser)),
+    )
+    data = BALL_DATA.format(
+        order=_glsl_list(order),
+        place=_glsl_list(order.index(kind) for kind in range(len(kinds))),
+        boxes=",\n".join(f"    {_glsl_box(kind.box)}" for kind in kinds),
+        palette=_glsl_colors(palette),
+        pixels=_glsl_words(words),
+    )
+    return {"ball_constants": constants, "ball_data": data}
+
+
 def render_shader(
-    generation: Generation, species: Mapping[str, Species], config: Config, platform: Platform, theme: Theme
+    generation: Generation,
+    species: Mapping[str, Species],
+    config: Config,
+    platform: Platform,
+    theme: Theme,
+    balls: Mapping[str, Ball] | None = None,
 ) -> str:
     sprites = generation.walk + generation.fly
     names = list(dict.fromkeys(sprites))
     first_words = []
-    palette = []
+    palette: list[Color] = []
     words: list[int] = []
     first_word_of: dict[tuple[int, ...], int] = {}
     for name in names:
@@ -864,11 +961,12 @@ def render_shader(
             first_word_of[packed] = len(words)
             words.extend(packed)
         first_words.append(first_word_of[packed])
-        unused = [(0, 0, 0)] * (MAX_COLORS - len(entry.palette))
-        for color in ((0, 0, 0), *entry.palette, *unused):
-            palette.append("    vec3({:.4f}, {:.4f}, {:.4f})".format(*(part / 255 for part in color)))
-    rows = [", ".join(f"0x{word:08X}u" for word in words[start:start + 8]) for start in range(0, len(words), 8)]
+        palette += [(0, 0, 0), *entry.palette, *[(0, 0, 0)] * (MAX_COLORS - len(entry.palette))]
+    ball_parts = {"ball_constants": "", "ball_data": ""}
+    if config.balls:
+        ball_parts = _render_balls(generation, species[sprites[0]], config, balls or {})
     return SHADER_TEMPLATE.format(
+        **ball_parts,
         theme=theme.name,
         species=len(names),
         sprites=len(sprites),
@@ -885,14 +983,27 @@ def render_shader(
         first_words=_glsl_list(first_words),
         walk_frames=_glsl_list(len(species[name].walk) for name in names),
         idle_frames=_glsl_list(len(species[name].idle) for name in names),
-        palette=",\n".join(palette),
+        palette=_glsl_colors(palette),
         words=len(words),
-        pixels=",\n".join(f"    {row}" for row in rows),
+        pixels=_glsl_words(words),
     )
 
 
 def _glsl_list(values: Iterable[int]) -> str:
     return ", ".join(str(value) for value in values)
+
+
+def _glsl_colors(colors: Iterable[Color]) -> str:
+    return ",\n".join("    vec3({:.4f}, {:.4f}, {:.4f})".format(*(part / 255 for part in color)) for color in colors)
+
+
+def _glsl_words(words: Sequence[int]) -> str:
+    rows = [", ".join(f"0x{word:08X}u" for word in words[start:start + 8]) for start in range(0, len(words), 8)]
+    return ",\n".join(f"    {row}" for row in rows)
+
+
+def _glsl_box(box: Box) -> str:
+    return "vec4({:.1f}, {:.1f}, {:.1f}, {:.1f})".format(*box)
 
 
 def write_shaders(shaders: Mapping[str, str], out_dir: Path, theme: Theme) -> None:
