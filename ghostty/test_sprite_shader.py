@@ -941,7 +941,19 @@ class GhDownloadTest(unittest.TestCase):
         gh = FakeGh(GH_NOT_FOUND, (0, b"{}", b""))
 
         self.assertIsNone(sprite_shader.gh_download(GH_URL, executable="gh", run=gh))
-        self.assertEqual(gh.commands[1], ["gh", "api", "repos/someone/sprites"])
+        self.assertEqual(gh.commands[1], ["gh", "api", "https://api.github.com/repos/someone/sprites"])
+
+    # Equivalence Class: a URL that is not a file of a repository on api.github.com — ShaderError that names it, and gh does not run
+    def test_url_outside_the_github_api_is_an_error(self):
+        for url in ("https://example.com/sprites/bunny/walk.gif", "https://api.github.com/users/someone"):
+            with self.subTest(url=url):
+                gh = FakeGh(GH_NOT_FOUND, GH_NOT_FOUND)
+
+                with self.assertRaisesRegex(ShaderError, url) as caught:
+                    sprite_shader.gh_download(url, executable="gh", run=gh)
+
+                self.assertNotIsInstance(caught.exception, sprite_shader.SourceUnavailable)
+                self.assertEqual(gh.commands, [])
 
     # Equivalence Class: 404 for the file and for its repository — SourceUnavailable that names the repository
     def test_unreadable_repository_is_unavailable(self):
