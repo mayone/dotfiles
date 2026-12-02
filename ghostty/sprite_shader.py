@@ -10,6 +10,7 @@ import tempfile
 import tomllib
 import urllib.error
 import urllib.request
+import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -44,6 +45,17 @@ GIF_INTERLACE_FLAG = 0x40
 GIF_TRANSPARENCY_FLAG = 0x01
 GIF_DISPOSE_TO_BACKGROUND = 2
 GIF_DISPOSE_TO_PREVIOUS = 3
+MAX_ICON_SIDE = 32
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_INDEXED = 3
+PNG_RGBA = 6
+PNG_BIT_DEPTHS = {PNG_INDEXED: (1, 2, 4, 8), PNG_RGBA: (8,)}
+PNG_FILTER_NONE = 0
+PNG_FILTER_SUB = 1
+PNG_FILTER_UP = 2
+PNG_FILTER_AVERAGE = 3
+PNG_FILTER_PAETH = 4
+OPAQUE_FROM = 128
 
 Color = tuple[int, int, int]
 Pixel = Color | None
@@ -439,6 +451,101 @@ def _lzw_decode(min_code_size: int, data: bytes, pixel_count: int) -> bytes:
                 return bytes(out[:pixel_count])
             previous = entry
     return bytes(out)
+
+
+def decode_png(data: bytes) -> tuple[int, int, list[Pixel]]:
+    if data[:len(PNG_SIGNATURE)] != PNG_SIGNATURE:
+        raise ShaderError("not a PNG file")
+    try:
+        return _decode_png(data)
+    except (IndexError, struct.error) as error:
+        raise ShaderError("truncated PNG file") from error
+    except zlib.error as error:
+        raise ShaderError("corrupt PNG file") from error
+
+
+def _decode_png(data: bytes) -> tuple[int, int, list[Pixel]]:
+    header = None
+    palette = b""
+    alpha = b""
+    image = bytearray()
+    position = len(PNG_SIGNATURE)
+    while position < len(data):
+        length, kind = struct.unpack_from(">I4s", data, position)
+        body = data[position + 8:position + 8 + length]
+        if len(body) < length:
+            raise ShaderError("truncated PNG file")
+        position += length + 12
+        if kind == b"IHDR":
+            header = _png_header(body)
+        elif kind == b"PLTE":
+            palette = body
+        elif kind == b"tRNS":
+            alpha = body
+        elif kind == b"IDAT":
+            image += body
+        elif kind == b"IEND":
+            break
+    if header is None or not image:
+        raise ShaderError("truncated PNG file")
+
+    width, height, depth, color_type = header
+    bits = depth if color_type == PNG_INDEXED else 32
+    stride = (width * bits + 7) // 8
+    step = max(bits // 8, 1)
+    rows = zlib.decompress(bytes(image))
+    colors = [tuple(palette[start:start + 3]) for start in range(0, len(palette) - 2, 3)]
+    pixels: list[Pixel] = []
+    previous = bytearray(stride)
+    for row in range(height):
+        start = row * (stride + 1)
+        line = bytearray(rows[start + 1:start + 1 + stride])
+        if len(line) < stride:
+            raise ShaderError("truncated PNG file")
+        _undo_png_filter(rows[start], line, previous, step)
+        previous = line
+        for column in range(width):
+            if color_type == PNG_RGBA:
+                red, green, blue, opacity = line[column * 4:column * 4 + 4]
+                pixels.append((red, green, blue) if opacity >= OPAQUE_FROM else None)
+                continue
+            bit = column * depth
+            index = (line[bit // 8] >> (8 - depth - bit % 8)) & ((1 << depth) - 1)
+            if index >= len(colors):
+                raise ShaderError("corrupt PNG file")
+            opaque = index >= len(alpha) or alpha[index] >= OPAQUE_FROM
+            pixels.append(colors[index] if opaque else None)
+    return width, height, pixels
+
+
+def _png_header(body: bytes) -> tuple[int, int, int, int]:
+    width, height, depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", body)
+    if interlace or depth not in PNG_BIT_DEPTHS.get(color_type, ()):
+        raise ShaderError("unsupported PNG format")
+    if not 0 < width <= MAX_ICON_SIDE or not 0 < height <= MAX_ICON_SIDE:
+        raise ShaderError(f"unsupported icon size {width}x{height}")
+    return width, height, depth, color_type
+
+
+def _undo_png_filter(filter_type: int, line: bytearray, previous: bytearray, step: int) -> None:
+    if filter_type > PNG_FILTER_PAETH:
+        raise ShaderError("corrupt PNG file")
+    if filter_type == PNG_FILTER_NONE:
+        return
+    for position in range(len(line)):
+        left = line[position - step] if position >= step else 0
+        up = previous[position]
+        upper_left = previous[position - step] if position >= step else 0
+        if filter_type == PNG_FILTER_SUB:
+            predicted = left
+        elif filter_type == PNG_FILTER_UP:
+            predicted = up
+        elif filter_type == PNG_FILTER_AVERAGE:
+            predicted = (left + up) // 2
+        else:
+            estimate = left + up - upper_left
+            predicted = min((left, up, upper_left), key=lambda candidate: abs(estimate - candidate))
+        line[position] = (line[position] + predicted) & 0xFF
 
 
 @dataclass(frozen=True)

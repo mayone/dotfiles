@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import http.server
 import io
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import tracemalloc
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -165,6 +167,93 @@ def varied(side, colors):
         state = (state * 1103515245 + 12345) % (1 << 31)
         pixels.append((state >> 16) % colors)
     return pixels
+
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNGS_WRITTEN_BY_FFMPEG = {
+    "sub": (
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAACXBIWXMAAAAAAAAAAQCEeRdzAAABE0lEQVR4nAEIAff+AdwEZf9D"
+        "qbgAuziPAER6ZwBbDeoAhq2yAB7r/QAA/n8AAXhzOv9n7HQAKfojADG3+gBcpQEAlFwzAI1RLwCGlwcAAUuUKP++6BwA+eJSALGM"
+        "1wAhQxQAlYJfAB6dvABghpoAASxgyf/IGS0ArHKdAER3fwApaaEACJ+3AFNQJAAMTrgAAfPOs/8FAioAwyiCAGn6cwD0lSkAbzO5"
+        "AKvr5wALa+EAAXjWf//1IpIAvIaCAKKUMgADSCwASL7mAKbshADdYZYAAZRxxP8Y+eUAGAseAG7DOwDTAyoAFcG/AMTTfQACrVQA"
+        "AR6XG//tBqMAWDbUAEwMEADoRKMAVLrCAIUiUQD60J8AK21kZkgHMGkAAAAASUVORK5CYII="
+    ),
+    "up": (
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAACXBIWXMAAAAAAAAAAQCEeRdzAAABE0lEQVR4nAEIAff+AdwEZf9D"
+        "qbgAuziPAER6ZwBbDeoAhq2yAB7r/QAA/n8AApxv1QDAspEALnQlABuxuAAcSc8AKvhQAJleggAf9woAAtMh7gAqHZYA+gXFAHra"
+        "ogA/eLUAQJ7hANHqbgCr2QEAAuHMoQDr/bIAno39ADF4pQA5njIArLuKAOFu8gCNNhAAAsdu6gAEV+cAGw3MAECQwAALvEgAclBK"
+        "AMrrDQDJCDYAAoUIzAB1KDQAboY0AKcg8wC20/YAj14jAIpfwABcVXUAAhybRQA/cpgAm/c0AGcmPQA34TsABOQUACLLDQBHF8sA"
+        "AoomVwBfMxUAn17LAH2noACS6BkA0eEcAJIw8ACKUzsApEFfY33Q64cAAAAASUVORK5CYII="
+    ),
+    "average": (
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAACXBIWXMAAAAAAAAAAQCEeRdzAAABE0lEQVR4nAEIAff+AdwEZf9D"
+        "qbgAuziPAER6ZwBbDeoAhq2yAB7r/QAA/n8AAwpxCICUz4MALLckACa0WQA8d+gAX6pCAJNYWQDTxwkAAw9bC4B0A9kA+vQMAJaz"
+        "vQAwXuUA65AgAPjEFQCGMM4AAwcWtYDaC3AAJYDNADt4kgAxhGoA2q2hABpfCwDNQuQAA92eT4AFLQkA7xunAFVFmgAAqTkAcUIC"
+        "ALvr+gDqugwAA/9vJoC1JWMAlYZbAKVaEwBdDhEAbI4FAJimogAdW4YAA1gGhYAstj8AWgEpAGv1PACF8rMADdNqAHNPxQAl4hAA"
+        "A9RfuYCmHVwA/ErQAGVaWAA9lt4Ak05vAIwpIQDCEm0A40VcHbKvNy0AAAAASUVORK5CYII="
+    ),
+    "paeth": (
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAACXBIWXMAAAAAAAAAAQCEeRdzAAABE0lEQVR4nAEIAff+AdwEZf9D"
+        "qbgAuziPAER6ZwBbDeoAhq2yAB7r/QAA/n8ABJxv1QDAspEAKawjADG3uAAcpc8AKqVQAJleLwCGlwoABNMh7gAqCZYA+uJSAHra"
+        "1wAhQxQA1J4UANGdbgCr2ZoABOHMoQDrGS0ArI2dADF3pQApnqEACJ+KAFNuJACNNhAABMdu6gAEAucAGw3MAECQwAALlSkAb1AB"
+        "AKvr5wALCDYABIUIzAD1Il4AvIaCAKeU8wADSPYASJEjAKbspwDdYZYABBybRQAY+SoAVwseAGcmOwDT4SoAFeS/ACLTDQAkrcsA"
+        "BIomVwDtBqMAWDbLAH1qoADoRKMAVOEcAIUwUQD6ADsAnBFcQUaBKccAAAAASUVORK5CYII="
+    ),
+}
+
+
+def png_chunk(kind, body):
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+
+def png_filter(filter_type, line, previous, step):
+    out = bytearray()
+    for position, value in enumerate(line):
+        left = line[position - step] if position >= step else 0
+        up = previous[position]
+        upper_left = previous[position - step] if position >= step else 0
+        if filter_type == 1:
+            predicted = left
+        elif filter_type == 2:
+            predicted = up
+        elif filter_type == 3:
+            predicted = (left + up) // 2
+        elif filter_type == 4:
+            estimate = left + up - upper_left
+            predicted = min((left, up, upper_left), key=lambda candidate: abs(estimate - candidate))
+        else:
+            predicted = 0
+        out.append((value - predicted) & 0xFF)
+    return bytes(out)
+
+
+def make_png(
+    width, height, rows, *, color_type=3, depth=8, palette=(), alpha=None, filters=None, interlace=0, idat_parts=1
+):
+    lines = []
+    for row in rows:
+        if color_type == 3:
+            bits = "".join(format(index, f"0{depth}b") for index in row)
+            bits += "0" * (-len(bits) % 8)
+            lines.append(bytes(int(bits[start:start + 8], 2) for start in range(0, len(bits), 8)))
+        else:
+            lines.append(b"".join(value.to_bytes(depth // 8, "big") for sample in row for value in sample))
+    step = 1 if color_type == 3 else len(rows[0][0]) * depth // 8
+    raw = bytearray()
+    previous = bytes(len(lines[0])) if lines else b""
+    for filter_type, line in zip(filters or [0] * len(lines), lines):
+        raw += bytes([filter_type]) + png_filter(filter_type, line, previous, step)
+        previous = line
+    compressed = zlib.compress(bytes(raw))
+    part = -(-len(compressed) // idat_parts)
+    out = PNG_SIGNATURE + png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, color_type, 0, 0, interlace))
+    if palette:
+        out += png_chunk(b"PLTE", b"".join(bytes(color) for color in palette))
+    if alpha is not None:
+        out += png_chunk(b"tRNS", bytes(alpha))
+    for start in range(0, len(compressed), part):
+        out += png_chunk(b"IDAT", compressed[start:start + part])
+    return out + png_chunk(b"IEND", b"")
 
 
 class DecodeGifTest(unittest.TestCase):
@@ -1025,6 +1114,162 @@ class GhDownloadTest(unittest.TestCase):
     # Equivalence Class: SourceUnavailable — a ShaderError, so callers that catch ShaderError still see it
     def test_unavailable_is_a_shader_error(self):
         self.assertTrue(issubclass(sprite_shader.SourceUnavailable, ShaderError))
+
+
+class DecodePngTest(unittest.TestCase):
+    # Equivalence Class: indexed colors at each bit depth, with padding bits at the end of a row — the palette colors row by row
+    def test_indexed_pixels_decode_at_each_bit_depth(self):
+        palette = [RED, GREEN, BLUE, WHITE]
+        two_colors = [[0, 1, 1, 0, 1], [1, 0, 0, 1, 0], [1, 1, 1, 1, 1]]
+        four_colors = [[0, 1, 2, 3, 0], [3, 2, 1, 0, 3], [1, 1, 2, 2, 3]]
+        for depth, rows in ((1, two_colors), (2, four_colors), (4, four_colors), (8, four_colors)):
+            with self.subTest(depth=depth):
+                decoded = sprite_shader.decode_png(make_png(5, 3, rows, depth=depth, palette=palette))
+
+                self.assertEqual(decoded, (5, 3, [palette[index] for row in rows for index in row]))
+
+    # Equivalence Class: RGBA with 8 bits for each channel — the colors row by row
+    def test_rgba_pixels_decode(self):
+        rows = [
+            [(255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255)],
+            [(255, 255, 255, 255), (1, 2, 3, 255), (4, 5, 6, 255)],
+        ]
+
+        decoded = sprite_shader.decode_png(make_png(3, 2, rows, color_type=6))
+
+        self.assertEqual(decoded, (3, 2, [RED, GREEN, BLUE, WHITE, (1, 2, 3), (4, 5, 6)]))
+
+    # Equivalence Class: each of the five filter types on every row — the pixels before the filter
+    def test_each_filter_type_is_undone(self):
+        palette = [(value, 255 - value, value // 2) for value in range(16)]
+        indexes = varied(8, 16)
+        indexed = [indexes[start:start + 8] for start in range(0, 64, 8)]
+        values = varied(16, 256)
+        colors = [tuple(values[position * 4:position * 4 + 3]) for position in range(64)]
+        rgba = [[(*color, 255) for color in colors[start:start + 8]] for start in range(0, 64, 8)]
+        for filter_type in range(5):
+            with self.subTest(filter_type=filter_type, colors="indexed"):
+                data = make_png(8, 8, indexed, palette=palette, filters=[filter_type] * 8)
+
+                self.assertEqual(sprite_shader.decode_png(data)[2], [palette[index] for index in indexes])
+            with self.subTest(filter_type=filter_type, colors="rgba"):
+                data = make_png(8, 8, rgba, color_type=6, filters=[filter_type] * 8)
+
+                self.assertEqual(sprite_shader.decode_png(data)[2], colors)
+
+    # Equivalence Class: files that ffmpeg wrote with the sub, up, average, and Paeth filters — the pixels of the source image
+    def test_files_of_another_encoder_decode(self):
+        values = varied(16, 256)
+        source = [tuple(values[position * 4:position * 4 + 3]) for position in range(64)]
+        self.assertEqual(sorted(PNGS_WRITTEN_BY_FFMPEG), ["average", "paeth", "sub", "up"])
+        for name, encoded in PNGS_WRITTEN_BY_FFMPEG.items():
+            with self.subTest(filter=name):
+                self.assertEqual(sprite_shader.decode_png(base64.b64decode(encoded)), (8, 8, source))
+
+    # Equivalence Class: palette entries with alpha 0, 127, 128, and 255 — None below 128, the color from 128 up
+    def test_palette_alpha_below_128_is_transparent(self):
+        data = make_png(4, 1, [[0, 1, 2, 3]], palette=[RED, GREEN, BLUE, WHITE], alpha=[0, 127, 128, 255])
+
+        self.assertEqual(sprite_shader.decode_png(data)[2], [None, None, BLUE, WHITE])
+
+    # Equivalence Class: a tRNS chunk shorter than the palette, or no tRNS chunk — the entries without alpha are opaque
+    def test_palette_entries_without_alpha_are_opaque(self):
+        short = make_png(3, 1, [[0, 1, 2]], palette=[RED, GREEN, BLUE], alpha=[0])
+        absent = make_png(3, 1, [[0, 1, 2]], palette=[RED, GREEN, BLUE])
+
+        self.assertEqual(sprite_shader.decode_png(short)[2], [None, GREEN, BLUE])
+        self.assertEqual(sprite_shader.decode_png(absent)[2], [RED, GREEN, BLUE])
+
+    # Equivalence Class: RGBA pixels with alpha 127 and 128 — None and the color
+    def test_rgba_alpha_below_128_is_transparent(self):
+        data = make_png(2, 1, [[(255, 0, 0, 127), (0, 255, 0, 128)]], color_type=6)
+
+        self.assertEqual(sprite_shader.decode_png(data)[2], [None, GREEN])
+
+    # Equivalence Class: image data split over three IDAT chunks — the same pixels as from one chunk
+    def test_split_image_data_is_joined(self):
+        palette = [RED, GREEN, BLUE, WHITE]
+        indexes = varied(8, 4)
+        rows = [indexes[start:start + 8] for start in range(0, 64, 8)]
+
+        data = make_png(8, 8, rows, palette=palette, idat_parts=3)
+
+        self.assertEqual(data.count(b"IDAT"), 3)
+        self.assertEqual(sprite_shader.decode_png(data)[2], [palette[index] for index in indexes])
+
+    # Equivalence Class: a 32 by 32 icon, the largest size — accepted
+    def test_largest_icon_is_accepted(self):
+        data = make_png(32, 32, [[0] * 32] * 32, palette=[RED])
+
+        self.assertEqual(sprite_shader.decode_png(data), (32, 32, [RED] * 1024))
+
+    # Equivalence Class: data without the PNG signature — ShaderError
+    def test_data_that_is_not_a_png_is_rejected(self):
+        for data in (b"GIF89a", b""):
+            with self.subTest(data=data), self.assertRaisesRegex(ShaderError, "not a PNG file"):
+                sprite_shader.decode_png(data)
+
+    # Equivalence Class: grayscale, RGB, gray with alpha, 16-bit channels, or interlaced rows — ShaderError
+    def test_unsupported_formats_are_rejected(self):
+        files = {
+            "grayscale": make_png(1, 1, [[(0,)]], color_type=0),
+            "rgb": make_png(1, 1, [[(1, 2, 3)]], color_type=2),
+            "gray with alpha": make_png(1, 1, [[(0, 255)]], color_type=4),
+            "16-bit rgba": make_png(1, 1, [[(1, 2, 3, 65535)]], color_type=6, depth=16),
+            "16-bit palette": make_png(1, 1, [[0]], depth=16, palette=[RED]),
+            "interlaced": make_png(1, 1, [[0]], palette=[RED], interlace=1),
+        }
+        for name, data in files.items():
+            with self.subTest(name=name), self.assertRaisesRegex(ShaderError, "unsupported PNG format"):
+                sprite_shader.decode_png(data)
+
+    # Equivalence Class: a width or height of 0 or above 32 — ShaderError that names the size
+    def test_icons_outside_the_size_limit_are_rejected(self):
+        for width, height in ((33, 1), (1, 33), (0, 1)):
+            data = make_png(width, height, [[0] * width] * height, palette=[RED])
+            with self.subTest(size=(width, height)):
+                with self.assertRaisesRegex(ShaderError, f"unsupported icon size {width}x{height}"):
+                    sprite_shader.decode_png(data)
+
+    # Equivalence Class: image data that is not a zlib stream, an unknown filter type, a pixel outside the palette — ShaderError
+    def test_corrupt_image_data_is_rejected(self):
+        header = png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 3, 0, 0, 0))
+        palette = png_chunk(b"PLTE", bytes(RED))
+        files = {
+            "not zlib": PNG_SIGNATURE + header + palette + png_chunk(b"IDAT", b"not zlib") + png_chunk(b"IEND", b""),
+            "filter type 5": make_png(1, 1, [[0]], palette=[RED], filters=[5]),
+            "pixel outside the palette": make_png(1, 1, [[2]], palette=[RED, GREEN]),
+            "no palette": make_png(1, 1, [[0]]),
+        }
+        for name, data in files.items():
+            with self.subTest(name=name), self.assertRaisesRegex(ShaderError, "corrupt PNG file"):
+                sprite_shader.decode_png(data)
+
+    # Equivalence Class: fewer pixel rows than the header says, no image data, or no header — ShaderError
+    def test_missing_data_is_rejected(self):
+        header = png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 3, 0, 0, 0))
+        palette = png_chunk(b"PLTE", bytes(RED))
+        image = png_chunk(b"IDAT", zlib.compress(b"\x00\x00"))
+        end = png_chunk(b"IEND", b"")
+        files = {
+            "rows": make_png(1, 3, [[0], [0]], palette=[RED]),
+            "no image data": PNG_SIGNATURE + header + palette + end,
+            "no header": PNG_SIGNATURE + palette + image + end,
+        }
+        for name, data in files.items():
+            with self.subTest(name=name), self.assertRaisesRegex(ShaderError, "truncated PNG file"):
+                sprite_shader.decode_png(data)
+
+    # Equivalence Class: a file cut off in the header, in a chunk, or between two IDAT chunks — ShaderError
+    def test_cut_off_file_is_rejected(self):
+        indexes = varied(8, 4)
+        rows = [indexes[start:start + 8] for start in range(0, 64, 8)]
+        data = make_png(8, 8, rows, palette=[RED, GREEN, BLUE, WHITE], idat_parts=2)
+        second_image_chunk = data.rindex(b"IDAT") - 4
+        for length in (9, 20, len(data) // 2, second_image_chunk):
+            with self.subTest(length=length):
+                with self.assertRaisesRegex(ShaderError, "truncated PNG file|corrupt PNG file"):
+                    sprite_shader.decode_png(data[:length])
 
 
 TINY = sprite_shader.Species(
