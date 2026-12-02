@@ -56,7 +56,6 @@ adopt = true
 "brew-cask:ghostty" = { os = "macos" }
 "brew-cask:gimp" = { os = "macos" }
 "brew-cask:google-chrome" = { os = "macos" }
-"brew-cask:iterm2" = { os = "macos" }
 "brew-cask:musescore" = { os = "macos" }
 "brew-cask:notion" = { os = "macos" }
 # Window management
