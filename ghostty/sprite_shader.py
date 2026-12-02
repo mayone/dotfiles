@@ -1225,6 +1225,7 @@ def main(
     parser.add_argument("--config", type=Path, default=Path(__file__).with_name(f"{theme.name}.toml"))
     parser.add_argument("--out-dir", type=Path, default=Path.home() / ".config" / "ghostty" / "shaders")
     parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument("--ball-cache-dir", type=Path)
     arguments = parser.parse_args(argv)
     try:
         config = load_config(arguments.config, theme)
@@ -1236,10 +1237,20 @@ def main(
             name for generation in config.generations for name in generation.walk + generation.fly
         ))
         with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
-            sprites = list(pool.map(lambda name: fetch_sprites(name, cache_dir, fetch, source), names))
+            sprite_jobs = pool.map(lambda name: fetch_sprites(name, cache_dir, fetch, source), names)
+            icon_jobs: Iterable[bytes] = ()
+            if config.balls:
+                ball_fetch = download or theme.balls.download
+                ball_cache_dir = arguments.ball_cache_dir or default_ball_cache_dir(theme, theme.balls.commit)
+                icon_jobs = pool.map(
+                    lambda name: fetch_ball(name, ball_cache_dir, ball_fetch, theme.balls), config.balls
+                )
+            sprites = list(sprite_jobs)
+            icons = list(icon_jobs)
         species = {name: build_species(name, *gifs) for name, gifs in zip(names, sprites)}
+        balls = {name: build_ball(name, icon) for name, icon in zip(config.balls, icons)}
         shaders = {
-            generation.name: render_shader(generation, species, config, platform, theme)
+            generation.name: render_shader(generation, species, config, platform, theme, balls)
             for generation in config.generations
         }
         write_shaders(shaders, arguments.out_dir, theme)

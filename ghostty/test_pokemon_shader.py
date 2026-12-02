@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pokemon_shader
 import sprite_shader
-from test_sprite_shader import RED, sprite_gif
+from test_sprite_shader import RED, icon_png, sprite_gif
 
 COMMIT = "bc761cd4582d5d22072c42bd00f9f18900d464aa"
 MEDIA = f"https://raw.githubusercontent.com/jakobhoeg/vscode-pokemon/{COMMIT}/media"
@@ -74,6 +74,34 @@ class PokemonThemeTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue((directory / "shaders" / "pokemon-kanto.glsl").is_file())
         self.assertTrue((directory / "shaders" / "pokemon.glsl").is_symlink())
+
+    # Equivalence Class: the entry point with a ball of the item source — exit 0, the ball in the shader, its icon in the ball cache
+    def test_entry_point_draws_the_balls_of_the_config(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        config = directory / "pokemon.toml"
+        config.write_text('balls = ["poke-ball"]\n[kanto]\nwalk = ["pikachu"]\n', encoding="utf-8")
+        items = f"https://raw.githubusercontent.com/PokeAPI/sprites/{ITEM_COMMIT}/sprites/items"
+        files = {
+            f"{MEDIA}/gen1/pikachu/default_walk_8fps.gif": sprite_gif(8, {0: 1}, [RED]),
+            f"{MEDIA}/gen1/pikachu/default_idle_8fps.gif": sprite_gif(8, {1: 1}, [RED]),
+            f"{items}/poke-ball.png": icon_png(4, 4, {(1, 1): 1}, [RED]),
+        }
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = pokemon_shader.main(
+                [
+                    "--config", str(config),
+                    "--out-dir", str(directory / "shaders"),
+                    "--cache-dir", str(directory / "cache"),
+                    "--ball-cache-dir", str(directory / "balls"),
+                ],
+                download=files.get,
+                shown_config=lambda: None,
+            )
+
+        self.assertEqual(code, 0)
+        self.assertIn("const int BALLS = 1;", (directory / "shaders" / "pokemon-kanto.glsl").read_text())
+        self.assertTrue((directory / "balls" / "poke-ball.png").is_file())
 
 
 if __name__ == "__main__":

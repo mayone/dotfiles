@@ -2058,6 +2058,7 @@ class MainTest(unittest.TestCase):
         self.config = directory / "pokemon.toml"
         self.out = directory / "shaders"
         self.cache = directory / "cache"
+        self.ball_cache = directory / "balls"
         self.files = {
             source_url("gen1", "pikachu", "walk"): sprite_gif(8, {0: 1}, [RED]),
             source_url("gen1", "pikachu", "idle"): sprite_gif(8, {1: 1}, [RED]),
@@ -2071,12 +2072,107 @@ class MainTest(unittest.TestCase):
         stderr = io.StringIO()
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             code = sprite_shader.main(
-                ["--config", str(self.config), "--out-dir", str(self.out), "--cache-dir", str(self.cache)],
+                [
+                    "--config", str(self.config),
+                    "--out-dir", str(self.out),
+                    "--cache-dir", str(self.cache),
+                    "--ball-cache-dir", str(self.ball_cache),
+                ],
                 THEME,
                 download=download or self.files.get,
                 shown_config=lambda: shown_config,
             )
         return code, stderr.getvalue()
+
+    def add_balls(self):
+        self.files[f"{ITEMS}/poke-ball.png"] = BALL_PNG
+        self.files[f"{ITEMS}/master-ball.png"] = icon_png(6, 6, {(1, 1): 1, (2, 1): 2}, [GREEN, BLUE])
+        return 'balls = ["poke-ball", "master-ball"]\n[kanto]\nwalk = ["pikachu"]\n\n[johto]\nfly = ["zubat"]\n'
+
+    # Equivalence Class: two balls that the source has — exit 0, both balls in every shader, the icons in the ball cache
+    def test_balls_reach_every_shader(self):
+        code, _ = self.run_main(self.add_balls())
+
+        self.assertEqual(code, 0)
+        for name in ("kanto", "johto"):
+            with self.subTest(generation=name):
+                shader = (self.out / f"pokemon-{name}.glsl").read_text()
+                self.assertEqual(constant(shader, "BALLS"), "2")
+                self.assertEqual(ball_colors(shader)[1], RED)
+                self.assertEqual(ball_colors(shader)[17:19], [GREEN, BLUE])
+        self.assertEqual(sorted(path.name for path in self.ball_cache.iterdir()), ["master-ball.png", "poke-ball.png"])
+
+    # Equivalence Class: downloaded icons — a later run needs no download
+    def test_second_run_uses_the_ball_cache(self):
+        config = self.add_balls()
+        self.run_main(config)
+        self.files.clear()
+
+        code, _ = self.run_main(config)
+
+        self.assertEqual(code, 0)
+
+    # Equivalence Class: a config without balls — no request to the item source, and no ball in the shader
+    def test_config_without_balls_asks_for_no_icon(self):
+        requested = []
+
+        def download(url):
+            requested.append(url)
+            return self.files.get(url)
+
+        code, _ = self.run_main('[kanto]\nwalk = ["pikachu"]\n', download=download)
+
+        self.assertEqual(code, 0)
+        self.assertEqual([url for url in requested if "sprites/items" in url], [])
+        self.assertNotIn("BALL", (self.out / "pokemon-kanto.glsl").read_text())
+
+    # Equivalence Class: a ball that the source does not have — exit 1, its name and the page of names on stderr, nothing written
+    def test_unknown_ball_fails_without_output(self):
+        self.add_balls()
+
+        code, stderr = self.run_main('balls = ["poke-ball", "pokee-ball"]\n[kanto]\nwalk = ["pikachu"]\n')
+
+        self.assertEqual(code, 1)
+        self.assertIn("pokee-ball", stderr)
+        self.assertIn("tree/97d1af6e69e0ca7b988526c1722d4e7f63ab5790/sprites/items", stderr)
+        self.assertFalse(self.out.exists())
+
+    # Equivalence Class: an unknown ball after an earlier run — exit 1 and the earlier shaders stay as they were
+    def test_unknown_ball_keeps_the_earlier_shaders(self):
+        self.run_main(self.add_balls())
+        earlier = (self.out / "pokemon-kanto.glsl").read_text()
+
+        code, _ = self.run_main('balls = ["poke-ball", "pokee-ball"]\n[kanto]\nwalk = ["pikachu"]\n')
+
+        self.assertEqual(code, 1)
+        self.assertEqual((self.out / "pokemon-kanto.glsl").read_text(), earlier)
+
+    # Equivalence Class: no network for the icons after an earlier run without balls — exit 1, the reason on stderr, the earlier shaders stay
+    def test_ball_download_error_keeps_the_earlier_shaders(self):
+        self.run_main('[kanto]\nwalk = ["pikachu"]\n')
+        earlier = (self.out / "pokemon-kanto.glsl").read_text()
+
+        def offline(url):
+            if "sprites/items" in url:
+                raise ShaderError(f"cannot download {url}: the network is unreachable")
+            return self.files.get(url)
+
+        code, stderr = self.run_main('balls = ["poke-ball"]\n[kanto]\nwalk = ["pikachu"]\n', download=offline)
+
+        self.assertEqual(code, 1)
+        self.assertIn("the network is unreachable", stderr)
+        self.assertEqual((self.out / "pokemon-kanto.glsl").read_text(), earlier)
+
+    # Equivalence Class: an icon larger than the cell — exit 1, the ball and its size on stderr, nothing cached
+    def test_oversized_icon_fails(self):
+        self.files[f"{ITEMS}/strange-ball.png"] = icon_png(33, 33, {(0, 0): 1}, [RED])
+
+        code, stderr = self.run_main('balls = ["strange-ball"]\n[kanto]\nwalk = ["pikachu"]\n')
+
+        self.assertEqual(code, 1)
+        self.assertIn("strange-ball", stderr)
+        self.assertIn("33x33", stderr)
+        self.assertFalse((self.ball_cache / "strange-ball.png").exists())
 
     # Equivalence Class: a config whose sprites the source has — exit 0 and a shader for each generation
     def test_every_generation_becomes_a_shader(self):
