@@ -46,6 +46,7 @@ GIF_TRANSPARENCY_FLAG = 0x01
 GIF_DISPOSE_TO_BACKGROUND = 2
 GIF_DISPOSE_TO_PREVIOUS = 3
 MAX_ICON_SIDE = 32
+BALL_CELL = 32
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PNG_INDEXED = 3
 PNG_RGBA = 6
@@ -595,6 +596,41 @@ def _median_pixel(group: Sequence[tuple[Color, int]]) -> int:
         if running >= half:
             return min(position, len(group) - 1)
     return len(group) - 1
+
+
+@dataclass(frozen=True)
+class Ball:
+    pixels: tuple[int, ...]
+    palette: tuple[Color, ...]
+    box: tuple[int, int, int, int]
+
+
+def build_ball(name: str, png: bytes) -> Ball:
+    try:
+        width, _, decoded = decode_png(png)
+    except ShaderError as error:
+        raise ShaderError(f"{name}: {error}") from error
+    opaque = [(index % width, index // width) for index, pixel in enumerate(decoded) if pixel is not None]
+    if not opaque:
+        raise ShaderError(f"{name}: icon without pixels")
+    left = min(x for x, _ in opaque)
+    right = max(x for x, _ in opaque)
+    top = min(y for _, y in opaque)
+    bottom = max(y for _, y in opaque)
+    first_column = (BALL_CELL - (right - left + 1)) // 2
+    first_row = (BALL_CELL - (bottom - top + 1)) // 2
+
+    reduced = reduce_colors(decoded, MAX_COLORS)
+    colors: dict[Color, int] = {}
+    cell = [0] * (BALL_CELL * BALL_CELL)
+    for y in range(top, bottom + 1):
+        for x in range(left, right + 1):
+            pixel = reduced[y * width + x]
+            if pixel is not None:
+                index = colors.setdefault(pixel, len(colors) + 1)
+                cell[(first_row + y - top) * BALL_CELL + first_column + x - left] = index
+    box = (first_column, first_column + right - left, first_row, first_row + bottom - top)
+    return Ball(tuple(cell), tuple(colors), box)
 
 
 @dataclass(frozen=True)

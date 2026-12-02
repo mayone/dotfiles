@@ -1344,6 +1344,80 @@ class ReduceColorsTest(unittest.TestCase):
         self.assertEqual(sprite_shader.reduce_colors([], 15), [])
 
 
+def icon_png(width, height, colored, palette):
+    rows = [[0] * width for _ in range(height)]
+    for (x, y), index in colored.items():
+        rows[y][x] = index
+    return make_png(width, height, rows, palette=[WHITE, *palette], alpha=[0])
+
+
+class BuildBallTest(unittest.TestCase):
+    # Equivalence Class: an 18 by 18 ball in a 30 by 30 icon — centered in the 32 by 32 cell, the rest transparent
+    def test_content_is_centered_in_the_cell(self):
+        colored = {(x, y): 2 for x in range(6, 24) for y in range(6, 24)}
+        colored[(6, 6)] = 1
+
+        ball = sprite_shader.build_ball("poke-ball", icon_png(30, 30, colored, [RED, GREEN]))
+
+        self.assertEqual(ball.box, (7, 24, 7, 24))
+        self.assertEqual(len(ball.pixels), 1024)
+        self.assertEqual(ball.pixels[7 * 32 + 7], 1)
+        self.assertEqual({ball.pixels[y * 32 + x] for y in range(7, 25) for x in range(7, 25)}, {1, 2})
+        self.assertEqual(sum(1 for index in ball.pixels if index), 18 * 18)
+
+    # Equivalence Class: content 3 wide and 2 high — one pixel left of the middle, the rows around the middle
+    def test_odd_content_sits_left_of_the_middle(self):
+        colored = {(x, y): 1 for x in range(3) for y in range(2)}
+
+        ball = sprite_shader.build_ball("dot", icon_png(8, 8, colored, [RED]))
+
+        self.assertEqual(ball.box, (14, 16, 15, 16))
+
+    # Equivalence Class: the same content at two places of two icon sizes — the same ball
+    def test_place_in_the_icon_does_not_matter(self):
+        near = icon_png(30, 30, {(0, 0): 1, (1, 1): 2}, [RED, GREEN])
+        far = icon_png(32, 20, {(30, 18): 1, (31, 19): 2}, [RED, GREEN])
+
+        self.assertEqual(sprite_shader.build_ball("dot", near), sprite_shader.build_ball("dot", far))
+
+    # Equivalence Class: colors in another order than the palette of the file — indexes in the order of first use
+    def test_palette_follows_the_first_use(self):
+        ball = sprite_shader.build_ball("dot", icon_png(4, 4, {(0, 0): 2, (1, 0): 1, (2, 0): 2}, [RED, GREEN]))
+
+        self.assertEqual(ball.palette, (GREEN, RED))
+        self.assertEqual(ball.pixels[15 * 32 + 14:15 * 32 + 17], (1, 2, 1))
+
+    # Equivalence Class: an icon with exactly 15 colors — every color stays
+    def test_fifteen_colors_stay(self):
+        palette = [(value, 0, 0) for value in range(15, 0, -1)]
+
+        ball = sprite_shader.build_ball("dot", icon_png(15, 1, {(x, 0): x + 1 for x in range(15)}, palette))
+
+        self.assertEqual(ball.palette, tuple(palette))
+        self.assertEqual(ball.pixels[15 * 32 + 8:15 * 32 + 23], tuple(range(1, 16)))
+
+    # Equivalence Class: a full-color icon with 32 colors — reduced to 15 colors, without an error
+    def test_more_colors_are_reduced(self):
+        rows = [[(value * 8, 0, 0, 255) for value in range(32)]]
+
+        ball = sprite_shader.build_ball("lapoke-ball", make_png(32, 1, rows, color_type=6))
+
+        self.assertEqual(len(ball.palette), 15)
+        self.assertEqual(ball.box, (0, 31, 15, 15))
+
+    # Equivalence Class: an icon without an opaque pixel — ShaderError that names the ball
+    def test_icon_without_pixels_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "ghost-ball.*without pixels"):
+            sprite_shader.build_ball("ghost-ball", icon_png(4, 4, {}, [RED]))
+
+    # Equivalence Class: data that does not decode — ShaderError that names the ball and the reason
+    def test_decode_failure_names_the_ball(self):
+        with self.assertRaisesRegex(ShaderError, "poke-ball.*not a PNG file"):
+            sprite_shader.build_ball("poke-ball", b"<html>404</html>")
+        with self.assertRaisesRegex(ShaderError, "strange-ball.*unsupported icon size 33x33"):
+            sprite_shader.build_ball("strange-ball", icon_png(33, 33, {(0, 0): 1}, [RED]))
+
+
 TINY = sprite_shader.Species(
     side=8,
     walk=((1, 2, 3, 4, 5, 6, 7, 8) + (0,) * 56,),
