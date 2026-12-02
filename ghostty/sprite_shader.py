@@ -548,6 +548,55 @@ def _undo_png_filter(filter_type: int, line: bytearray, previous: bytearray, ste
         line[position] = (line[position] + predicted) & 0xFF
 
 
+def reduce_colors(pixels: Sequence[Pixel], limit: int) -> list[Pixel]:
+    counts: dict[Color, int] = {}
+    for pixel in pixels:
+        if pixel is not None:
+            counts[pixel] = counts.get(pixel, 0) + 1
+    if len(counts) <= limit:
+        return list(pixels)
+
+    groups = [sorted(counts.items())]
+    while len(groups) < limit:
+        position = max(range(len(groups)), key=lambda index: _widest_channel(groups[index])[0])
+        spread, channel = _widest_channel(groups[position])
+        if spread == 0:
+            break
+        group = sorted(groups[position], key=lambda entry: (entry[0][channel], entry[0]))
+        cut = _median_pixel(group)
+        groups[position:position + 1] = [group[:cut], group[cut:]]
+
+    merged: dict[Color, Color] = {}
+    for group in groups:
+        total = sum(count for _, count in group)
+        mean = tuple(
+            (2 * sum(color[channel] * count for color, count in group) + total) // (2 * total)
+            for channel in range(3)
+        )
+        for color, _ in group:
+            merged[color] = mean
+    return [None if pixel is None else merged[pixel] for pixel in pixels]
+
+
+def _widest_channel(group: Sequence[tuple[Color, int]]) -> tuple[int, int]:
+    spreads = []
+    for channel in range(3):
+        values = [color[channel] for color, _ in group]
+        spreads.append(max(values) - min(values))
+    spread = max(spreads)
+    return spread, spreads.index(spread)
+
+
+def _median_pixel(group: Sequence[tuple[Color, int]]) -> int:
+    half = sum(count for _, count in group) / 2
+    running = 0
+    for position, (_, count) in enumerate(group, start=1):
+        running += count
+        if running >= half:
+            return min(position, len(group) - 1)
+    return len(group) - 1
+
+
 @dataclass(frozen=True)
 class Species:
     side: int

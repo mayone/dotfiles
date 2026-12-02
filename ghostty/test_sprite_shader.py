@@ -1272,6 +1272,78 @@ class DecodePngTest(unittest.TestCase):
                     sprite_shader.decode_png(data[:length])
 
 
+class ReduceColorsTest(unittest.TestCase):
+    # Equivalence Class: as many colors as the limit — every pixel keeps its color
+    def test_colors_within_the_limit_stay(self):
+        pixels = [(value, 0, 0) for value in range(15)] + [None, (3, 0, 0)]
+
+        self.assertEqual(sprite_shader.reduce_colors(pixels, 15), pixels)
+
+    # Equivalence Class: four colors in two pairs along the red channel, limit 2 — each pair becomes its mean
+    def test_colors_are_cut_at_the_median_of_the_widest_channel(self):
+        pixels = [(0, 0, 0), (210, 0, 0), (10, 0, 0), (200, 0, 0)]
+
+        self.assertEqual(sprite_shader.reduce_colors(pixels, 2), [(5, 0, 0), (205, 0, 0), (5, 0, 0), (205, 0, 0)])
+
+    # Equivalence Class: a wider range in green than in red — the cut follows the green channel
+    def test_cut_follows_the_channel_with_the_widest_range(self):
+        pixels = [(0, 0, 0), (10, 200, 0), (20, 0, 0), (30, 200, 0)]
+
+        self.assertEqual(
+            sprite_shader.reduce_colors(pixels, 2), [(10, 0, 0), (20, 200, 0), (10, 0, 0), (20, 200, 0)]
+        )
+
+    # Equivalence Class: one color with most of the pixels — the cut is at the median pixel, not the median color
+    def test_cut_is_at_the_median_pixel(self):
+        often_first = [(0, 0, 0)] * 5 + [(100, 0, 0), (200, 0, 0)]
+        often_last = [(0, 0, 0), (100, 0, 0)] + [(200, 0, 0)] * 5
+
+        self.assertEqual(sprite_shader.reduce_colors(often_first, 2), [(0, 0, 0)] * 5 + [(150, 0, 0)] * 2)
+        self.assertEqual(sprite_shader.reduce_colors(often_last, 2), [(50, 0, 0)] * 2 + [(200, 0, 0)] * 5)
+
+    # Equivalence Class: a limit of 3 with one narrow and one wide group after the first cut — the wide group is cut again
+    def test_widest_group_is_cut_next(self):
+        pixels = [(0, 0, 0), (10, 0, 0), (100, 0, 0), (240, 0, 0)]
+
+        self.assertEqual(
+            sprite_shader.reduce_colors(pixels, 3), [(5, 0, 0), (5, 0, 0), (100, 0, 0), (240, 0, 0)]
+        )
+
+    # Equivalence Class: a group with unequal pixel counts, and a mean that ends in .5 — the weighted mean, rounded half up
+    def test_group_color_is_the_weighted_mean(self):
+        self.assertEqual(sprite_shader.reduce_colors([(0, 0, 0)] * 3 + [(40, 0, 0)], 1), [(10, 0, 0)] * 4)
+        self.assertEqual(sprite_shader.reduce_colors([(0, 0, 0), (5, 0, 0)], 1), [(3, 0, 0)] * 2)
+
+    # Equivalence Class: forty colors with transparent pixels between them, limit 15 — at most 15 colors, transparent pixels stay
+    def test_many_colors_fit_the_limit(self):
+        pixels = [None] + [(value * 6, 0, 0) for value in range(40)] + [None] + [(value * 6, 0, 0) for value in range(40)]
+
+        reduced = sprite_shader.reduce_colors(pixels, 15)
+
+        self.assertEqual(len(reduced), 82)
+        self.assertEqual([position for position, pixel in enumerate(reduced) if pixel is None], [0, 41])
+        self.assertEqual(len({pixel for pixel in reduced if pixel is not None}), 15)
+        self.assertEqual(reduced[1:41], reduced[42:])
+        self.assertEqual(sprite_shader.reduce_colors(pixels, 15), reduced)
+
+    # Equivalence Class: twenty reddish and twenty bluish colors, limit 2 — one red and one blue color
+    def test_two_clusters_become_two_colors(self):
+        reddish = [(200 + value, 0, value) for value in range(20)]
+        bluish = [(value, 0, 200 + value) for value in range(20)]
+
+        reduced = sprite_shader.reduce_colors(reddish + bluish, 2)
+
+        self.assertEqual(len(set(reduced[:20])), 1)
+        self.assertEqual(len(set(reduced[20:])), 1)
+        self.assertGreater(reduced[0][0], reduced[0][2])
+        self.assertGreater(reduced[20][2], reduced[20][0])
+
+    # Equivalence Class: no opaque pixel, or no pixel at all — returned as it is
+    def test_transparent_pixels_stay(self):
+        self.assertEqual(sprite_shader.reduce_colors([None, None], 15), [None, None])
+        self.assertEqual(sprite_shader.reduce_colors([], 15), [])
+
+
 TINY = sprite_shader.Species(
     side=8,
     walk=((1, 2, 3, 4, 5, 6, 7, 8) + (0,) * 56,),
