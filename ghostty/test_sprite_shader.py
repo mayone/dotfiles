@@ -33,6 +33,8 @@ POKEMON_SOURCE = sprite_shader.Source(
 )
 THEME = sprite_shader.Theme("pokemon", "Pokémon", "Pokémon", "Pokémon", "generation", POKEMON_SOURCE)
 OTHER = sprite_shader.Theme("miffy", "Miffy", "character", "characters", "group", POKEMON_SOURCE)
+GITHUB = sprite_shader.Theme("miffy", "Miffy", "character", "characters", "group", None)
+SHA = "a" * 40
 
 
 def lzw_encode(min_code_size, indexes, reset_every=None):
@@ -628,6 +630,47 @@ class LoadConfigTest(unittest.TestCase):
 
                 self.assertNotIn("Pokémon", str(caught.exception))
                 self.assertNotIn("generation", str(caught.exception))
+
+    def load_for_github(self, text):
+        path = self.directory / "miffy.toml"
+        path.write_text(text, encoding="utf-8")
+        return sprite_shader.load_config(path, GITHUB)
+
+    # Equivalence Class: a theme without a fixed source, with a repository and a full commit — both are in the config
+    def test_repository_and_commit_load(self):
+        config = self.load_for_github(f'repository = "someone/sprites"\ncommit = "{SHA}"\n[home]\nwalk = ["bunny"]\n')
+
+        self.assertEqual(config.repository, "someone/sprites")
+        self.assertEqual(config.commit, SHA)
+
+    # Equivalence Class: a theme without a fixed source, without one of the two source settings — ShaderError that names the missing one
+    def test_missing_source_setting_is_rejected(self):
+        settings = {"repository": 'repository = "someone/sprites"\n', "commit": f'commit = "{SHA}"\n'}
+        for missing in settings:
+            with self.subTest(missing=missing), self.assertRaisesRegex(ShaderError, f"no {missing}: "):
+                present = "".join(line for key, line in settings.items() if key != missing)
+                self.load_for_github(present + '[home]\nwalk = ["bunny"]\n')
+
+    # Equivalence Class: a repository that is not owner/name, or not a string — ShaderError that names the setting
+    def test_malformed_repository_is_rejected(self):
+        for value in ('"sprites"', '"https://github.com/someone/sprites"', '"some one/sprites"', '"a/b/c"', "5"):
+            with self.subTest(value=value), self.assertRaisesRegex(ShaderError, "repository must be"):
+                self.load_for_github(f'repository = {value}\ncommit = "{SHA}"\n[home]\nwalk = ["bunny"]\n')
+
+    # Equivalence Class: a commit that is not 40 lowercase hexadecimal digits, or not a string — ShaderError that names the setting
+    def test_malformed_commit_is_rejected(self):
+        for value in ('"abc123"', f'"{"A" * 40}"', f'"{"g" * 40}"', "40"):
+            with self.subTest(value=value), self.assertRaisesRegex(ShaderError, "commit must be"):
+                self.load_for_github(f'repository = "someone/sprites"\ncommit = {value}\n[home]\nwalk = ["bunny"]\n')
+
+    # Equivalence Class: a theme with a fixed source — the source settings are unknown settings, and its config has none
+    def test_fixed_source_rejects_the_source_settings(self):
+        with self.assertRaisesRegex(ShaderError, "unknown setting 'repository'"):
+            self.load('repository = "someone/sprites"\n[kanto]\nwalk = ["pikachu"]\n')
+
+        config = self.load('[kanto]\nwalk = ["pikachu"]\n')
+        self.assertIsNone(config.repository)
+        self.assertIsNone(config.commit)
 
 
 class DetectPlatformTest(unittest.TestCase):
@@ -1361,6 +1404,146 @@ class MainTest(unittest.TestCase):
 
         self.assertEqual(code, 1)
         self.assertTrue(stderr.getvalue().startswith("miffy_shader: "), stderr.getvalue())
+
+
+def github_url(name, kind):
+    return f"https://api.github.com/repos/someone/sprites/contents/sprites/{name}/{kind}.gif?ref={SHA}"
+
+
+class GithubSourceTest(unittest.TestCase):
+    # Equivalence Class: a repository and a commit — one URL template of the contents API at that commit, the listing page, and gh as the download
+    def test_source_points_at_the_commit(self):
+        source = sprite_shader.github_source("someone/sprites", SHA)
+
+        self.assertEqual(source.commit, SHA)
+        self.assertEqual(
+            source.urls,
+            (f"https://api.github.com/repos/someone/sprites/contents/sprites/{{name}}/{{kind}}.gif?ref={SHA}",),
+        )
+        self.assertEqual(source.page, f"https://github.com/someone/sprites/tree/{SHA}/sprites")
+        self.assertIs(source.download, sprite_shader.gh_download)
+
+    # Equivalence Class: a theme with a fixed source, and one without — the fixed source, and the source of the config
+    def test_theme_source_wins_over_the_config(self):
+        fixed = sprite_shader.Config(scale=1.0, opacity=1.0, speed=1.0, segment=1.0, contrast=1.0, generations=())
+        configured = sprite_shader.Config(
+            scale=1.0, opacity=1.0, speed=1.0, segment=1.0, contrast=1.0, generations=(),
+            repository="someone/sprites", commit=SHA,
+        )
+
+        self.assertIs(sprite_shader.resolve_source(THEME, fixed), POKEMON_SOURCE)
+        self.assertEqual(
+            sprite_shader.resolve_source(GITHUB, configured), sprite_shader.github_source("someone/sprites", SHA)
+        )
+
+
+class GithubMainTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.config = self.directory / "miffy.toml"
+        self.out = self.directory / "shaders"
+        self.cache = self.directory / "cache"
+        self.files = {
+            github_url("bunny", "walk"): sprite_gif(8, {0: 1}, [RED]),
+            github_url("bunny", "idle"): sprite_gif(8, {1: 1}, [RED]),
+        }
+        self.requested = []
+
+    def download(self, url):
+        self.requested.append(url)
+        return self.files.get(url)
+
+    def unavailable(self, url):
+        raise sprite_shader.SourceUnavailable("gh is not logged in: run gh auth login, then ghostty/apply.sh again")
+
+    def run_main(self, tables='[home]\nwalk = ["bunny"]\n', commit=SHA, cache_dir=True, **options):
+        self.config.write_text(f'repository = "someone/sprites"\ncommit = "{commit}"\n{tables}', encoding="utf-8")
+        arguments = ["--config", str(self.config), "--out-dir", str(self.out)]
+        if cache_dir:
+            arguments += ["--cache-dir", str(self.cache)]
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = sprite_shader.main(arguments, GITHUB, shown_config=lambda: None, **options)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    # Equivalence Class: a config with a repository and a commit — exit 0, and the sprites are asked for at that commit
+    def test_sprites_come_from_the_repository_of_the_config(self):
+        code, _, _ = self.run_main(download=self.download)
+
+        self.assertEqual(code, 0)
+        self.assertTrue((self.out / "miffy-home.glsl").is_file())
+        self.assertEqual(self.requested, [github_url("bunny", "walk"), github_url("bunny", "idle")])
+
+    # Equivalence Class: every sprite in the cache — exit 0 without a download
+    def test_cached_sprites_need_no_download(self):
+        self.run_main(download=self.download)
+
+        def no_download(url):
+            raise AssertionError(f"downloaded {url}")
+
+        code, _, _ = self.run_main(download=no_download)
+
+        self.assertEqual(code, 0)
+
+    # Equivalence Class: a source that this machine cannot use — exit 3, one line on stdout with the reason and the next step, nothing on stderr, nothing written
+    def test_unavailable_source_skips(self):
+        code, stdout, stderr = self.run_main(download=self.unavailable)
+
+        self.assertEqual(code, 3)
+        self.assertEqual(code, sprite_shader.SKIPPED)
+        self.assertEqual(
+            stdout,
+            "Skipped the Miffy shaders: gh is not logged in: run gh auth login, then ghostty/apply.sh again. "
+            f"To use your own sprites, set repository and commit in {self.config}\n",
+        )
+        self.assertEqual(stderr, "")
+        self.assertFalse(self.out.exists())
+
+    # Equivalence Class: a source that becomes unavailable after an earlier run — exit 3 and the earlier shaders stay
+    def test_skip_keeps_the_earlier_shaders(self):
+        self.run_main(download=self.download)
+        earlier = (self.out / "miffy-home.glsl").read_text()
+        for path in self.cache.iterdir():
+            path.unlink()
+
+        code, _, _ = self.run_main(download=self.unavailable)
+
+        self.assertEqual(code, 3)
+        self.assertEqual((self.out / "miffy-home.glsl").read_text(), earlier)
+
+    # Equivalence Class: a name that the readable repository does not have — exit 1 with the name and the listing of the commit, nothing written
+    def test_unknown_character_fails_with_the_listing(self):
+        code, _, stderr = self.run_main('[home]\nwalk = ["bunny", "ghost"]\n', download=self.download)
+
+        self.assertEqual(code, 1)
+        self.assertIn("ghost", stderr)
+        self.assertIn(f"https://github.com/someone/sprites/tree/{SHA}/sprites", stderr)
+        self.assertFalse(self.out.exists())
+
+    # Equivalence Class: a commit that is not a full SHA — exit 1 with the setting on stderr, before any download
+    def test_malformed_source_fails_before_any_download(self):
+        code, _, stderr = self.run_main(commit="abc123", download=self.download)
+
+        self.assertEqual(code, 1)
+        self.assertIn("commit", stderr)
+        self.assertEqual(self.requested, [])
+
+    # Equivalence Class: no download given — gh_download fetches the sprites
+    def test_gh_is_the_default_download(self):
+        with mock.patch.object(sprite_shader, "gh_download", self.download):
+            code, _, _ = self.run_main()
+
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.requested), 2)
+
+    # Equivalence Class: no --cache-dir — the cache of the theme and of the commit in the config
+    def test_default_cache_follows_the_commit(self):
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.directory / "xdg")}):
+            code, _, _ = self.run_main(cache_dir=False, download=self.download)
+
+        self.assertEqual(code, 0)
+        self.assertTrue((self.directory / "xdg" / "dotfiles" / "miffy-sprites" / SHA / "bunny_walk.gif").is_file())
 
 
 if __name__ == "__main__":

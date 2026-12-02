@@ -21,6 +21,11 @@ MAX_COLORS = 15
 DEFAULT_SETTINGS = {"scale": 3.0, "opacity": 0.6, "speed": 24.0, "segment": 24.0, "contrast": 3.0}
 SPRITE_NAME = re.compile(r"[A-Za-z0-9_]+")
 GENERATION_NAME = re.compile(r"[A-Za-z0-9_-]+")
+SOURCE_SETTINGS = {
+    "repository": (re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"), "a GitHub repository as owner/name"),
+    "commit": (re.compile(r"[0-9a-f]{40}"), "a full commit SHA of 40 lowercase hexadecimal digits"),
+}
+SKIPPED = 3
 GHOSTTY_APP = "/Applications/Ghostty.app/Contents/MacOS/ghostty"
 MAX_DOWNLOAD_BYTES = 1 << 20
 GH_TIMEOUT = 20
@@ -83,6 +88,8 @@ class Config:
     segment: float
     contrast: float
     generations: tuple[Generation, ...]
+    repository: str | None = None
+    commit: str | None = None
 
 
 def load_config(path: Path, theme: Theme) -> Config:
@@ -95,10 +102,16 @@ def load_config(path: Path, theme: Theme) -> Config:
 
 def _parse_config(raw: dict, theme: Theme) -> Config:
     settings = dict(DEFAULT_SETTINGS)
+    source: dict[str, str] = {}
     generations = []
     for key, value in raw.items():
         if isinstance(value, dict):
             generations.append(_parse_generation(key, value, theme))
+        elif theme.source is None and key in SOURCE_SETTINGS:
+            pattern, form = SOURCE_SETTINGS[key]
+            if not isinstance(value, str) or not pattern.fullmatch(value):
+                raise ShaderError(f"{key} must be {form}")
+            source[key] = value
         elif key in settings:
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
                 raise ShaderError(f"{key} must be a number above 0")
@@ -111,7 +124,11 @@ def _parse_config(raw: dict, theme: Theme) -> Config:
         raise ShaderError("contrast must be 1 or more")
     if not generations:
         raise ShaderError(f"no {theme.group} table")
-    return Config(**settings, generations=tuple(generations))
+    if theme.source is None:
+        for key, (_, form) in SOURCE_SETTINGS.items():
+            if key not in source:
+                raise ShaderError(f"no {key}: set it to {form}")
+    return Config(**settings, generations=tuple(generations), **source)
 
 
 def _parse_generation(name: str, table: dict, theme: Theme) -> Generation:
@@ -202,6 +219,19 @@ def download(url: str) -> bytes | None:
     if len(data) > MAX_DOWNLOAD_BYTES:
         raise ShaderError(f"cannot download {url}: more than {MAX_DOWNLOAD_BYTES} bytes")
     return data
+
+
+def github_source(repository: str, commit: str) -> Source:
+    return Source(
+        commit=commit,
+        urls=(f"https://api.github.com/repos/{repository}/contents/sprites/{{name}}/{{kind}}.gif?ref={commit}",),
+        page=f"https://github.com/{repository}/tree/{commit}/sprites",
+        download=gh_download,
+    )
+
+
+def resolve_source(theme: Theme, config: Config) -> Source:
+    return theme.source or github_source(config.repository, config.commit)
 
 
 def gh_download(
@@ -657,7 +687,7 @@ def main(
     arguments = parser.parse_args(argv)
     try:
         config = load_config(arguments.config, theme)
-        source = theme.source
+        source = resolve_source(theme, config)
         fetch = download or source.download
         cache_dir = arguments.cache_dir or default_cache_dir(theme, source.commit)
         platform = detect_platform(sys.platform, shown_config())
@@ -672,6 +702,12 @@ def main(
             for generation in config.generations
         }
         write_shaders(shaders, arguments.out_dir, theme)
+    except SourceUnavailable as error:
+        print(
+            f"Skipped the {theme.label} shaders: {error}. "
+            f"To use your own sprites, set repository and commit in {arguments.config}"
+        )
+        return SKIPPED
     except (ShaderError, OSError) as error:
         print(f"{theme.name}_shader: {error}", file=sys.stderr)
         return 1
