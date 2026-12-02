@@ -27,11 +27,13 @@ speed = 24
 segment = 24
 
 # The Poké Balls behind the Pokémon. Two are on the screen: one wobbles three
-# times and then turns into the next kind of this list, and the first Pokémon
-# of each table below kicks the other one and runs after it. A name is a file
-# of sprites/items, without .png, of the commit that ghostty/pokemon_shader.py
-# pins:
-# https://github.com/PokeAPI/sprites/tree/97d1af6e69e0ca7b988526c1722d4e7f63ab5790/sprites/items
+# times and then turns into another kind of this list, in an order that each
+# table below shuffles in its own way, and the first Pokémon of each table
+# kicks the other one and runs after it. A name is a file of sprites/items,
+# without .png, of the commit that ghostty/pokemon_shader.py pins. This list
+# has every name, and the page of that directory on github.com shows only the
+# first 1000 files:
+# https://api.github.com/repos/PokeAPI/sprites/git/trees/97d1af6e69e0ca7b988526c1722d4e7f63ab5790:sprites/items
 # An icon can be 32 pixels wide and high. One with more than 15 colors is
 # reduced to 15: the names that start with "la" are the balls of Hisui, which
 # are full-color pictures. With fewer than three names the wobbling ball stays
@@ -56,9 +58,9 @@ wobble = 11
 # ball, kicks it away, and rests for the remainder
 chase = 9
 
-# Seconds until the wobbling ball moves to another place and the kicked ball
-# becomes another kind. Both happen when the wobbling ball changes its kind,
-# so the time is a whole number of wobbles
+# Seconds until the wobbling ball moves to another place and a kind is drawn
+# again for the kicked ball, which can be the same one. Both happen when the
+# wobbling ball changes its kind, so the time is a whole number of wobbles
 swap = 300
 
 # One table for each generation: zsh/.zshrc points Ghostty at another one for

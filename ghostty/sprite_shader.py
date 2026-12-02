@@ -540,7 +540,7 @@ def _decode_png(data: bytes) -> tuple[int, int, list[Pixel]]:
     bits = depth if color_type == PNG_INDEXED else 32
     stride = (width * bits + 7) // 8
     step = max(bits // 8, 1)
-    rows = zlib.decompress(bytes(image))
+    rows = zlib.decompressobj().decompress(bytes(image), height * (stride + 1))
     colors = [tuple(palette[start:start + 3]) for start in range(0, len(palette) - 2, 3)]
     pixels: list[Pixel] = []
     previous = bytearray(stride)
@@ -964,11 +964,12 @@ float kickTime(uint leg, vec2 range) {
     return (float(leg) - random(3u) + walkShare) * CHASE - CHASE_START;
 }
 
-vec3 rollFrom(uint index, float elapsed) {
+vec3 rollFrom(uint index, float elapsed, float untilNextKick) {
     vec2 start = kickSpot(index);
     vec2 end = kickSpot(index + 1u);
     float span = distance(start, end);
-    float progress = clamp(elapsed / max(span / (SPEED * SCALE * ROLL_SPEED_FACTOR), SHORTEST_ROLL), 0.0, 1.0);
+    float duration = min(max(span / (SPEED * SCALE * ROLL_SPEED_FACTOR), SHORTEST_ROLL), untilNextKick);
+    float progress = clamp(elapsed / duration, 0.0, 1.0);
     float eased = 1.0 - (1.0 - progress) * (1.0 - progress);
     float turns = max(floor(span / (PI * (SHARED_BOX.y - SHARED_BOX.x + 1.0) * SCALE) + 0.5), 1.0);
     return vec3(mix(start, end, eased), (end.x >= start.x ? 1.0 : -1.0) * turns * 2.0 * PI * eased);
@@ -978,8 +979,9 @@ vec3 kickedBall() {
     vec2 range = max(iResolution.xy - vec2(float(SIDE[SPECIES_OF[0]]) * SCALE), vec2(1.0));
     uint leg = uint(floor(chaseLegs()));
     float kicked = kickTime(leg, range);
-    if (iTime >= kicked) return rollFrom(leg + 1u, iTime - kicked);
-    return rollFrom(leg, iTime - kickTime(leg - 1u, range));
+    if (iTime >= kicked) return rollFrom(leg + 1u, iTime - kicked, kickTime(leg + 1u, range) - kicked);
+    float before = kickTime(leg - 1u, range);
+    return rollFrom(leg, iTime - before, kicked - before);
 }
 
 float wobbleAngle() {

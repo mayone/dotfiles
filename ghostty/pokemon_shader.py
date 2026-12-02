@@ -26,7 +26,7 @@ POKEMON = sprite_shader.Theme(
     balls=sprite_shader.Source(
         commit=ITEM_COMMIT,
         urls=(f"https://raw.githubusercontent.com/PokeAPI/sprites/{ITEM_COMMIT}/sprites/items/{{name}}.png",),
-        page=f"https://github.com/PokeAPI/sprites/tree/{ITEM_COMMIT}/sprites/items",
+        page=f"https://api.github.com/repos/PokeAPI/sprites/git/trees/{ITEM_COMMIT}:sprites/items",
         download=sprite_shader.download,
     ),
 )

@@ -39,7 +39,7 @@ ITEMS = f"https://raw.githubusercontent.com/PokeAPI/sprites/{ITEM_COMMIT}/sprite
 BALL_SOURCE = sprite_shader.Source(
     commit=ITEM_COMMIT,
     urls=(f"{ITEMS}/{{name}}.png",),
-    page=f"https://github.com/PokeAPI/sprites/tree/{ITEM_COMMIT}/sprites/items",
+    page=f"https://api.github.com/repos/PokeAPI/sprites/git/trees/{ITEM_COMMIT}:sprites/items",
     download=sprite_shader.download,
 )
 THEME = sprite_shader.Theme("pokemon", "Pokémon", "Pokémon", "Pokémon", "generation", POKEMON_SOURCE, BALL_SOURCE)
@@ -1278,6 +1278,23 @@ class DecodePngTest(unittest.TestCase):
         self.assertEqual(data.count(b"IDAT"), 3)
         self.assertEqual(sprite_shader.decode_png(data)[2], [palette[index] for index in indexes])
 
+    # Equivalence Class: image data that inflates to 64 MiB for an icon of one pixel — the decoder stops after the rows of the icon
+    def test_image_data_beyond_the_rows_is_not_inflated(self):
+        header = png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 3, 0, 0, 0))
+        palette = png_chunk(b"PLTE", bytes(RED))
+        image = png_chunk(b"IDAT", zlib.compress(bytes(64 << 20)))
+        data = PNG_SIGNATURE + header + palette + image + png_chunk(b"IEND", b"")
+
+        tracemalloc.start()
+        try:
+            decoded = sprite_shader.decode_png(data)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+        self.assertEqual(decoded, (1, 1, [RED]))
+        self.assertLess(peak, 1 << 20)
+
     # Equivalence Class: a 32 by 32 icon, the largest size — accepted
     def test_largest_icon_is_accepted(self):
         data = make_png(32, 32, [[0] * 32] * 32, palette=[RED])
@@ -1544,11 +1561,11 @@ class FetchBallTest(unittest.TestCase):
         self.assertEqual(icon, BALL_PNG)
         self.assertEqual(self.requested, ["https://one/poke-ball.png", "https://two/poke-ball.png"])
 
-    # Equivalence Class: a name that the source does not have — ShaderError with the name and the page of names, nothing cached
+    # Equivalence Class: a name that the source does not have — ShaderError with the name and the list of every name, nothing cached
     def test_unknown_ball_is_rejected(self):
-        page = "tree/97d1af6e69e0ca7b988526c1722d4e7f63ab5790/sprites/items"
+        names = "api.github.com/repos/PokeAPI/sprites/git/trees/97d1af6e69e0ca7b988526c1722d4e7f63ab5790:sprites/items"
 
-        with self.assertRaisesRegex(ShaderError, f"pokee-ball.*{page}"):
+        with self.assertRaisesRegex(ShaderError, f"pokee-ball.*{names}"):
             sprite_shader.fetch_ball("pokee-ball", self.cache, self.downloader({}), BALL_SOURCE)
 
         self.assertFalse(self.cache.exists())
@@ -1947,6 +1964,14 @@ class RenderBallsTest(unittest.TestCase):
         self.assertIn("from = chaseSeat(uint(leg), range);", body)
         self.assertIn("to = chaseSeat(uint(leg) + 1u, range);", body)
 
+    # Equivalence Class: a roll that would take longer than the time to the next kick — each roll ends by the next kick
+    def test_roll_is_limited_by_the_next_kick(self):
+        shader = render_balls()
+
+        self.assertIn("min(max(span / (SPEED * SCALE * ROLL_SPEED_FACTOR), SHORTEST_ROLL), untilNextKick)", shader)
+        self.assertIn("rollFrom(leg + 1u, iTime - kicked, kickTime(leg + 1u, range) - kicked)", shader)
+        self.assertIn("rollFrom(leg, iTime - before, kicked - before)", shader)
+
     # Equivalence Class: 1, 2, and 3 balls, a walking or a flying chaser, both platforms — the shader compiles as GLSL 4.30
     @unittest.skipUnless(shutil.which("glslangValidator"), "glslangValidator is not installed")
     def test_shader_with_balls_compiles(self):
@@ -2126,7 +2151,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual([url for url in requested if "sprites/items" in url], [])
         self.assertNotIn("BALL", (self.out / "pokemon-kanto.glsl").read_text())
 
-    # Equivalence Class: a ball that the source does not have — exit 1, its name and the page of names on stderr, nothing written
+    # Equivalence Class: a ball that the source does not have — exit 1, its name and the list of every name on stderr, nothing written
     def test_unknown_ball_fails_without_output(self):
         self.add_balls()
 
@@ -2134,7 +2159,7 @@ class MainTest(unittest.TestCase):
 
         self.assertEqual(code, 1)
         self.assertIn("pokee-ball", stderr)
-        self.assertIn("tree/97d1af6e69e0ca7b988526c1722d4e7f63ab5790/sprites/items", stderr)
+        self.assertIn("git/trees/97d1af6e69e0ca7b988526c1722d4e7f63ab5790:sprites/items", stderr)
         self.assertFalse(self.out.exists())
 
     # Equivalence Class: an unknown ball after an earlier run — exit 1 and the earlier shaders stay as they were

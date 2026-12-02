@@ -45,7 +45,9 @@ class PokemonThemeTest(unittest.TestCase):
             balls.urls,
             (f"https://raw.githubusercontent.com/PokeAPI/sprites/{ITEM_COMMIT}/sprites/items/{{name}}.png",),
         )
-        self.assertEqual(balls.page, f"https://github.com/PokeAPI/sprites/tree/{ITEM_COMMIT}/sprites/items")
+        self.assertEqual(
+            balls.page, f"https://api.github.com/repos/PokeAPI/sprites/git/trees/{ITEM_COMMIT}:sprites/items"
+        )
         self.assertIs(balls.download, sprite_shader.download)
 
     # Equivalence Class: the pokemon.toml of this repository — loads with at least one generation
