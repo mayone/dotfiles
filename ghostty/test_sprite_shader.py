@@ -976,8 +976,13 @@ class GhDownloadTest(unittest.TestCase):
         gh = FakeGh()
 
         with mock.patch.object(sprite_shader.shutil, "which", return_value=None):
-            with self.assertRaisesRegex(sprite_shader.SourceUnavailable, "PATH"):
+            with self.assertRaises(sprite_shader.SourceUnavailable) as caught:
                 sprite_shader.gh_download(GH_URL, run=gh)
+
+        self.assertEqual(
+            str(caught.exception),
+            "gh is not on the PATH: install gh, run gh auth login, then ghostty/apply.sh again",
+        )
 
         self.assertEqual(gh.commands, [])
 
@@ -1507,7 +1512,8 @@ class GithubMainTest(unittest.TestCase):
         self.assertEqual(
             stdout,
             "Skipped the Miffy shaders: gh is not logged in: run gh auth login, then ghostty/apply.sh again. "
-            f"To use your own sprites, set repository and commit in {self.config}\n",
+            "If someone/sprites is not your repository, you cannot read it: "
+            f"to use your own sprites, set repository and commit in {self.config}\n",
         )
         self.assertEqual(stderr, "")
         self.assertFalse(self.out.exists())

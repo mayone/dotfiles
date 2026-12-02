@@ -247,7 +247,7 @@ def gh_download(
         raise ShaderError(f"cannot download {url}: gh downloads the files of a repository on api.github.com only")
     gh = executable or shutil.which("gh")
     if gh is None:
-        raise SourceUnavailable("gh is not on the PATH")
+        raise SourceUnavailable("gh is not on the PATH: install gh, run gh auth login, then ghostty/apply.sh again")
     result = _run_gh(run, [gh, "api", "-H", "Accept: application/vnd.github.raw", url], url)
     if result.returncode == 0:
         if len(result.stdout) > MAX_DOWNLOAD_BYTES:
@@ -709,7 +709,8 @@ def main(
     except SourceUnavailable as error:
         print(
             f"Skipped the {theme.label} shaders: {error}. "
-            f"To use your own sprites, set repository and commit in {arguments.config}"
+            f"If {config.repository} is not your repository, you cannot read it: "
+            f"to use your own sprites, set repository and commit in {arguments.config}"
         )
         return SKIPPED
     except (ShaderError, OSError) as error:
