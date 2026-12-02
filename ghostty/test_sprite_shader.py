@@ -1937,6 +1937,34 @@ class RenderBallsTest(unittest.TestCase):
         self.assertEqual((constant(shader, "LINEAR"), constant(shader, "Y_DOWN")), ("false", "true"))
         self.assertEqual(ball_words(shader), [0x01100110, 0x12122121])
 
+    # Equivalence Class: a shader with balls — both balls are drawn before the sprites, and the first sprite follows the chase
+    def test_balls_are_drawn_and_the_first_sprite_chases(self):
+        shader = render_balls()
+        body = shader[shader.index("void mainImage"):]
+
+        self.assertLess(body.index("ballTexel(ball == 1, fragCoord)"), body.index("for (int sprite = 0;"))
+        self.assertIn("legs = chaseLegs();", body)
+        self.assertIn("from = chaseSeat(uint(leg), range);", body)
+        self.assertIn("to = chaseSeat(uint(leg) + 1u, range);", body)
+
+    # Equivalence Class: 1, 2, and 3 balls, a walking or a flying chaser, both platforms — the shader compiles as GLSL 4.30
+    @unittest.skipUnless(shutil.which("glslangValidator"), "glslangValidator is not installed")
+    def test_shader_with_balls_compiles(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        names = ("dot", "bar", "third")
+        kinds = {**BALL_KINDS, "third": DOT}
+        for count in (1, 2, 3):
+            for walk, fly in ((("tiny", "large"), ("large",)), ((), ("tiny",))):
+                for platform in (LINUX, MACOS):
+                    with self.subTest(count=count, walk=walk, platform=platform):
+                        source = directory / "pokemon.frag"
+                        source.write_text(UNIFORMS + render_balls(names[:count], walk, fly, platform, kinds=kinds))
+
+                        result = subprocess.run(["glslangValidator", str(source)], capture_output=True, text=True)
+
+                        self.assertEqual(result.returncode, 0, result.stdout)
+                        self.assertIn("ballTexel(", source.read_text())
+
 
 class WriteShadersTest(unittest.TestCase):
     def setUp(self):
