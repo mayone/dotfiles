@@ -17,16 +17,20 @@ main() {
   else
     link_config "$GHOSTTY_DIR/linux.ghostty" "$CONFIG_DIR/linux.ghostty"
   fi
-  generate_pokemon_shaders
+  generate_shaders "Pokémon" pokemon_shader.py
+  generate_shaders "Miffy" miffy_shader.py
 }
 
-generate_pokemon_shaders() {
+generate_shaders() {
+  local label="$1" script="$2" status=0
+
   if ! check_cmd python3; then
-    warn "Skipped the Pokémon shaders: python3 is missing, run mise/apply.sh first"
+    warn "Skipped the $label shaders: python3 is missing, run mise/apply.sh first"
     return 0
   fi
-  if ! python3 "$GHOSTTY_DIR/pokemon_shader.py"; then
-    warn "Did not generate the Pokémon shaders: fix the error above and run ghostty/apply.sh again"
+  python3 "$GHOSTTY_DIR/$script" || status=$?
+  if [[ $status -ne 0 && $status -ne 3 ]]; then
+    warn "Did not generate the $label shaders: fix the error above and run ghostty/apply.sh again"
   fi
 }
 
