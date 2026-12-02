@@ -769,6 +769,78 @@ class LoadConfigTest(unittest.TestCase):
         self.assertIsNone(config.repository)
         self.assertIsNone(config.commit)
 
+    # Equivalence Class: a list of balls and the three ball settings — the names in file order, and the values
+    def test_ball_settings_load(self):
+        config = self.load(
+            'wobble = 12\nchase = 8.5\nswap = 120\nballs = ["poke-ball", "lapoke-ball", "ball-2"]\n'
+            '[kanto]\nwalk = ["pikachu"]\n'
+        )
+
+        self.assertEqual((config.wobble, config.chase, config.swap), (12.0, 8.5, 120.0))
+        self.assertEqual(config.balls, ("poke-ball", "lapoke-ball", "ball-2"))
+
+    # Equivalence Class: no ball settings — wobble 11, chase 9, swap 300, no balls
+    def test_missing_ball_settings_take_the_defaults(self):
+        config = self.load('[kanto]\nwalk = ["pikachu"]\n')
+
+        self.assertEqual((config.wobble, config.chase, config.swap, config.balls), (11.0, 9.0, 300.0, ()))
+
+    # Equivalence Class: an empty list of balls — no balls
+    def test_empty_ball_list_is_accepted(self):
+        self.assertEqual(self.load('balls = []\n[kanto]\nwalk = ["pikachu"]\n').balls, ())
+
+    # Equivalence Class: balls that is a string, or a table — ShaderError that asks for a list, and no generation of that name
+    def test_balls_that_is_not_a_list_is_rejected(self):
+        for config in ('balls = "poke-ball"\n[kanto]\nwalk = ["pikachu"]\n', '[kanto]\nwalk = ["pikachu"]\n\n[balls]\nwalk = ["eevee"]\n'):
+            with self.subTest(config=config), self.assertRaisesRegex(ShaderError, "balls must be a list of item names"):
+                self.load(config)
+
+    # Equivalence Class: an entry that is not a string, or has other characters than a-z, 0-9, and the hyphen — ShaderError that names the entry
+    def test_ball_name_with_other_characters_is_rejected(self):
+        for entry in ("1", '"Poke-Ball"', '"poke_ball"', '"../x"', '""'):
+            with self.subTest(entry=entry), self.assertRaisesRegex(ShaderError, "balls has .*an item name has lowercase"):
+                self.load(f'balls = ["poke-ball", {entry}]\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: a ball listed twice — ShaderError that names the entry
+    def test_repeated_ball_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "balls has 'poke-ball' twice"):
+            self.load('balls = ["poke-ball", "great-ball", "poke-ball"]\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: wobble below 3 seconds, too short for three swings and the blink — ShaderError that names the setting
+    def test_wobble_below_three_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "wobble must be 3 or more"):
+            self.load('wobble = 2.9\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: wobble of exactly 3 — accepted
+    def test_wobble_of_three_is_accepted(self):
+        self.assertEqual(self.load('wobble = 3\n[kanto]\nwalk = ["pikachu"]\n').wobble, 3.0)
+
+    # Equivalence Class: a ball setting that is zero, negative, not finite, or not a number — ShaderError that names the setting
+    def test_ball_setting_that_is_not_a_positive_number_is_rejected(self):
+        for key in ("wobble", "chase", "swap"):
+            for value in ("0", "-1", "inf", "nan", "true", '"3"'):
+                with self.subTest(key=key, value=value):
+                    with self.assertRaisesRegex(ShaderError, f"{key} must be a number above 0"):
+                        self.load(f'{key} = {value}\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: a theme without balls — balls, wobble, chase, and swap are unknown settings
+    def test_ball_settings_are_unknown_to_a_theme_without_balls(self):
+        path = self.directory / "miffy.toml"
+        for setting in ('balls = ["poke-ball"]', "wobble = 11", "chase = 9", "swap = 300"):
+            path.write_text(f'{setting}\n[home]\nwalk = ["bunny"]\n', encoding="utf-8")
+            with self.subTest(setting=setting), self.assertRaisesRegex(ShaderError, "unknown setting"):
+                sprite_shader.load_config(path, OTHER)
+
+    # Equivalence Class: a table named balls in a theme without balls — a group of that name, as before
+    def test_table_named_balls_is_a_group_in_a_theme_without_balls(self):
+        path = self.directory / "miffy.toml"
+        path.write_text('[balls]\nwalk = ["bunny"]\n', encoding="utf-8")
+
+        config = sprite_shader.load_config(path, OTHER)
+
+        self.assertEqual(config.generations, (sprite_shader.Generation("balls", ("bunny",), ()),))
+        self.assertEqual(config.balls, ())
+
 
 class DetectPlatformTest(unittest.TestCase):
     # Equivalence Class: Linux without a Ghostty config dump — linear colors, Y axis up

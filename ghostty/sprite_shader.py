@@ -20,8 +20,11 @@ MAX_SIDE = 96
 MAX_FRAMES = 64
 MAX_COLORS = 15
 DEFAULT_SETTINGS = {"scale": 3.0, "opacity": 0.6, "speed": 24.0, "segment": 24.0, "contrast": 3.0}
+BALL_SETTINGS = {"wobble": 11.0, "chase": 9.0, "swap": 300.0}
+SHORTEST_WOBBLE = 3.0
 SPRITE_NAME = re.compile(r"[A-Za-z0-9_]+")
 GENERATION_NAME = re.compile(r"[A-Za-z0-9_-]+")
+BALL_NAME = re.compile(r"[a-z0-9-]+")
 SOURCE_SETTINGS = {
     "repository": (re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"), "a GitHub repository as owner/name"),
     "commit": (re.compile(r"[0-9a-f]{40}"), "a full commit SHA of 40 lowercase hexadecimal digits"),
@@ -106,6 +109,10 @@ class Config:
     generations: tuple[Generation, ...]
     repository: str | None = None
     commit: str | None = None
+    wobble: float = BALL_SETTINGS["wobble"]
+    chase: float = BALL_SETTINGS["chase"]
+    swap: float = BALL_SETTINGS["swap"]
+    balls: tuple[str, ...] = ()
 
 
 def load_config(path: Path, theme: Theme) -> Config:
@@ -118,10 +125,15 @@ def load_config(path: Path, theme: Theme) -> Config:
 
 def _parse_config(raw: dict, theme: Theme) -> Config:
     settings = dict(DEFAULT_SETTINGS)
+    if theme.balls is not None:
+        settings.update(BALL_SETTINGS)
     source: dict[str, str] = {}
     generations = []
+    balls: tuple[str, ...] = ()
     for key, value in raw.items():
-        if isinstance(value, dict):
+        if theme.balls is not None and key == "balls":
+            balls = _parse_balls(value)
+        elif isinstance(value, dict):
             generations.append(_parse_generation(key, value, theme))
         elif theme.source is None and key in SOURCE_SETTINGS:
             pattern, form = SOURCE_SETTINGS[key]
@@ -138,13 +150,28 @@ def _parse_config(raw: dict, theme: Theme) -> Config:
         raise ShaderError("opacity must be 1 or less")
     if settings["contrast"] < 1:
         raise ShaderError("contrast must be 1 or more")
+    if theme.balls is not None and settings["wobble"] < SHORTEST_WOBBLE:
+        raise ShaderError(f"wobble must be {SHORTEST_WOBBLE:g} or more")
     if not generations:
         raise ShaderError(f"no {theme.group} table")
     if theme.source is None:
         for key, (_, form) in SOURCE_SETTINGS.items():
             if key not in source:
                 raise ShaderError(f"no {key}: set it to {form}")
-    return Config(**settings, generations=tuple(generations), **source)
+    return Config(**settings, generations=tuple(generations), **source, balls=balls)
+
+
+def _parse_balls(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise ShaderError("balls must be a list of item names")
+    for position, item in enumerate(value):
+        if not isinstance(item, str) or not BALL_NAME.fullmatch(item):
+            raise ShaderError(
+                f"balls has {item!r}, and an item name has lowercase letters, digits, and hyphens only"
+            )
+        if item in value[:position]:
+            raise ShaderError(f"balls has {item!r} twice")
+    return tuple(value)
 
 
 def _parse_generation(name: str, table: dict, theme: Theme) -> Generation:
