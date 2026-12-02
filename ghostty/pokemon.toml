@@ -1,7 +1,8 @@
-# The Pokémon that walk and fly behind the text in Ghostty. ghostty/apply.sh
-# runs ghostty/pokemon_shader.py, which reads this file and writes one shader
-# for each table below to ~/.config/ghostty/shaders. After a change, run
-# ghostty/apply.sh again and reload the Ghostty config.
+# The Pokémon that walk and fly behind the text in Ghostty, and the Poké Balls
+# between them. ghostty/apply.sh runs ghostty/pokemon_shader.py, which reads
+# this file and writes one shader for each table below to
+# ~/.config/ghostty/shaders. After a change, run ghostty/apply.sh again and
+# reload the Ghostty config.
 
 # Screen pixels for each sprite pixel: at 3, a sprite of 32 pixels is 96 wide.
 # A whole number keeps the pixels sharp
@@ -24,6 +25,41 @@ speed = 24
 # varies it between 0.75 and 1.25 times: it walks to a random point, then
 # rests there for the remainder
 segment = 24
+
+# The Poké Balls behind the Pokémon. Two are on the screen: one wobbles three
+# times and then turns into the next kind of this list, and the first Pokémon
+# of each table below kicks the other one and runs after it. A name is a file
+# of sprites/items, without .png, of the commit that ghostty/pokemon_shader.py
+# pins:
+# https://github.com/PokeAPI/sprites/tree/97d1af6e69e0ca7b988526c1722d4e7f63ab5790/sprites/items
+# An icon can be 32 pixels wide and high. One with more than 15 colors is
+# reduced to 15: the names that start with "la" are the balls of Hisui, which
+# are full-color pictures. With fewer than three names the wobbling ball stays
+# one kind. An empty list, or no list, turns the balls off
+balls = [
+  "poke-ball", "great-ball", "ultra-ball", "master-ball", "safari-ball",
+  "fast-ball", "level-ball", "lure-ball", "heavy-ball", "love-ball",
+  "friend-ball", "moon-ball", "sport-ball", "net-ball", "dive-ball",
+  "nest-ball", "repeat-ball", "timer-ball", "luxury-ball", "premier-ball",
+  "dusk-ball", "heal-ball", "quick-ball", "cherish-ball", "park-ball",
+  "dream-ball", "beast-ball",
+  "lapoke-ball", "lagreat-ball", "laultra-ball", "laheavy-ball", "laleaden-ball",
+  "lagigaton-ball", "lafeather-ball", "lawing-ball", "lajet-ball", "laorigin-ball",
+  "lastrange-ball",
+]
+
+# Seconds from one wobble to the next, at least 3: the three swings and the
+# change of kind take 2.3 seconds
+wobble = 11
+
+# Seconds from one kick to the next: the first Pokémon of a table walks to the
+# ball, kicks it away, and rests for the remainder
+chase = 9
+
+# Seconds until the wobbling ball moves to another place and the kicked ball
+# becomes another kind. Both happen when the wobbling ball changes its kind,
+# so the time is a whole number of wobbles
+swap = 300
 
 # One table for each generation: zsh/.zshrc points Ghostty at another one for
 # each new window, tab, and split. `walk` Pokémon walk. `fly` Pokémon also
