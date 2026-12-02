@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 import argparse
 import http.client
 import os
@@ -20,16 +19,9 @@ MAX_SIDE = 96
 MAX_FRAMES = 64
 MAX_COLORS = 15
 DEFAULT_SETTINGS = {"scale": 3.0, "opacity": 0.6, "speed": 24.0, "segment": 24.0, "contrast": 3.0}
-POKEMON_NAME = re.compile(r"[A-Za-z0-9_]+")
+SPRITE_NAME = re.compile(r"[A-Za-z0-9_]+")
 GENERATION_NAME = re.compile(r"[A-Za-z0-9_-]+")
 GHOSTTY_APP = "/Applications/Ghostty.app/Contents/MacOS/ghostty"
-SOURCE_COMMIT = "bc761cd4582d5d22072c42bd00f9f18900d464aa"
-SOURCE_URL = (
-    "https://raw.githubusercontent.com/jakobhoeg/vscode-pokemon/"
-    f"{SOURCE_COMMIT}/media/{{folder}}/{{name}}/default_{{kind}}_8fps.gif"
-)
-SOURCE_PAGE = f"https://github.com/jakobhoeg/vscode-pokemon/tree/{SOURCE_COMMIT}/media"
-SOURCE_FOLDERS = ("gen1", "gen2", "gen3", "gen4", "gen5")
 MAX_DOWNLOAD_BYTES = 1 << 20
 DOWNLOAD_WORKERS = 8
 GIF_SIGNATURES = (b"GIF87a", b"GIF89a")
@@ -52,6 +44,24 @@ class ShaderError(Exception):
 
 
 @dataclass(frozen=True)
+class Source:
+    commit: str
+    urls: tuple[str, ...]
+    page: str
+    download: Callable[[str], bytes | None]
+
+
+@dataclass(frozen=True)
+class Theme:
+    name: str
+    label: str
+    sprite: str
+    sprites: str
+    group: str
+    source: Source | None
+
+
+@dataclass(frozen=True)
 class Generation:
     name: str
     walk: tuple[str, ...]
@@ -68,20 +78,20 @@ class Config:
     generations: tuple[Generation, ...]
 
 
-def load_config(path: Path) -> Config:
+def load_config(path: Path, theme: Theme) -> Config:
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
-        return _parse_config(raw)
+        return _parse_config(raw, theme)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ShaderError) as error:
         raise ShaderError(f"{path}: {error}") from error
 
 
-def _parse_config(raw: dict) -> Config:
+def _parse_config(raw: dict, theme: Theme) -> Config:
     settings = dict(DEFAULT_SETTINGS)
     generations = []
     for key, value in raw.items():
         if isinstance(value, dict):
-            generations.append(_parse_generation(key, value))
+            generations.append(_parse_generation(key, value, theme))
         elif key in settings:
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
                 raise ShaderError(f"{key} must be a number above 0")
@@ -93,27 +103,27 @@ def _parse_config(raw: dict) -> Config:
     if settings["contrast"] < 1:
         raise ShaderError("contrast must be 1 or more")
     if not generations:
-        raise ShaderError("no generation table")
+        raise ShaderError(f"no {theme.group} table")
     return Config(**settings, generations=tuple(generations))
 
 
-def _parse_generation(name: str, table: dict) -> Generation:
+def _parse_generation(name: str, table: dict, theme: Theme) -> Generation:
     if not GENERATION_NAME.fullmatch(name):
-        raise ShaderError(f"generation name {name!r} can have letters, digits, underscores, and hyphens only")
+        raise ShaderError(f"{theme.group} name {name!r} can have letters, digits, underscores, and hyphens only")
     lists: dict[str, tuple[str, ...]] = {"walk": (), "fly": ()}
     for key, value in table.items():
         if key not in lists:
             raise ShaderError(f"[{name}]: unknown key {key!r}")
         if not isinstance(value, list):
-            raise ShaderError(f"[{name}]: {key} must be a list of Pokémon names")
+            raise ShaderError(f"[{name}]: {key} must be a list of {theme.sprite} names")
         for item in value:
-            if not isinstance(item, str) or not POKEMON_NAME.fullmatch(item):
+            if not isinstance(item, str) or not SPRITE_NAME.fullmatch(item):
                 raise ShaderError(
-                    f"[{name}]: {key} has {item!r}, and a Pokémon name has letters, digits, and underscores only"
+                    f"[{name}]: {key} has {item!r}, and a {theme.sprite} name has letters, digits, and underscores only"
                 )
         lists[key] = tuple(value)
     if not lists["walk"] and not lists["fly"]:
-        raise ShaderError(f"[{name}]: no Pokémon")
+        raise ShaderError(f"[{name}]: no {theme.sprites}")
     return Generation(name, lists["walk"], lists["fly"])
 
 
@@ -145,16 +155,18 @@ def read_ghostty_config(executables: Sequence[str] | None = None) -> str | None:
     return None
 
 
-def fetch_sprites(name: str, cache_dir: Path, download: Callable[[str], bytes | None]) -> tuple[bytes, bytes]:
+def fetch_sprites(
+    name: str, cache_dir: Path, download: Callable[[str], bytes | None], source: Source
+) -> tuple[bytes, bytes]:
     walk_path = cache_dir / f"{name}_walk.gif"
     idle_path = cache_dir / f"{name}_idle.gif"
     if walk_path.is_file() and idle_path.is_file():
         return walk_path.read_bytes(), idle_path.read_bytes()
-    for folder in SOURCE_FOLDERS:
-        walk = download(SOURCE_URL.format(folder=folder, name=name, kind="walk"))
+    for url in source.urls:
+        walk = download(url.format(name=name, kind="walk"))
         if walk is None:
             continue
-        idle = download(SOURCE_URL.format(folder=folder, name=name, kind="idle"))
+        idle = download(url.format(name=name, kind="idle"))
         if idle is None:
             raise ShaderError(f"{name}: the sprite source has a walk sprite but no idle sprite")
         for kind, data in (("walk", walk), ("idle", idle)):
@@ -166,7 +178,7 @@ def fetch_sprites(name: str, cache_dir: Path, download: Callable[[str], bytes | 
         write_atomically(walk_path, walk)
         write_atomically(idle_path, idle)
         return walk, idle
-    raise ShaderError(f"{name}: not in the sprite source, see the names at {SOURCE_PAGE}")
+    raise ShaderError(f"{name}: not in the sprite source, see the names at {source.page}")
 
 
 def download(url: str) -> bytes | None:
@@ -381,7 +393,7 @@ def pack_frames(frames: Iterable[Sequence[int]]) -> list[int]:
     return words
 
 
-SHADER_TEMPLATE = """// Generated by ghostty/pokemon_shader.py from ghostty/pokemon.toml. Do not edit.
+SHADER_TEMPLATE = """// Generated by ghostty/{theme}_shader.py from ghostty/{theme}.toml. Do not edit.
 const int SPECIES = {species};
 const int SPRITES = {sprites};
 const int WALKERS = {walkers};
@@ -512,7 +524,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
 
 
 def render_shader(
-    generation: Generation, species: Mapping[str, Species], config: Config, platform: Platform
+    generation: Generation, species: Mapping[str, Species], config: Config, platform: Platform, theme: Theme
 ) -> str:
     sprites = generation.walk + generation.fly
     names = list(dict.fromkeys(sprites))
@@ -528,6 +540,7 @@ def render_shader(
         words.extend(pack_frames(entry.walk + entry.idle))
     rows = [", ".join(f"0x{word:08X}u" for word in words[start:start + 8]) for start in range(0, len(words), 8)]
     return SHADER_TEMPLATE.format(
+        theme=theme.name,
         species=len(names),
         sprites=len(sprites),
         walkers=len(generation.walk),
@@ -553,56 +566,56 @@ def _glsl_list(values: Iterable[int]) -> str:
     return ", ".join(str(value) for value in values)
 
 
-def write_shaders(shaders: Mapping[str, str], out_dir: Path) -> None:
+def write_shaders(shaders: Mapping[str, str], out_dir: Path, theme: Theme) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
-    files = {f"pokemon-{name}.glsl": shader for name, shader in shaders.items()}
+    files = {f"{theme.name}-{name}.glsl": shader for name, shader in shaders.items()}
     for file_name, shader in files.items():
         write_atomically(out_dir / file_name, shader.encode())
-    for path in out_dir.glob("pokemon-*.glsl"):
+    for path in out_dir.glob(f"{theme.name}-*.glsl"):
         if path.name not in files:
             path.unlink()
-    link = out_dir / "pokemon.glsl"
+    link = out_dir / f"{theme.name}.glsl"
     if not link.exists():
         link.unlink(missing_ok=True)
         link.symlink_to(next(iter(files)))
 
 
-def default_cache_dir() -> Path:
+def default_cache_dir(theme: Theme, commit: str) -> Path:
     cache_home = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-    return Path(cache_home) / "dotfiles" / "pokemon-sprites" / SOURCE_COMMIT
+    return Path(cache_home) / "dotfiles" / f"{theme.name}-sprites" / commit
 
 
 def main(
-    argv: Sequence[str] | None = None,
+    argv: Sequence[str] | None,
+    theme: Theme,
     *,
-    download: Callable[[str], bytes | None] = download,
+    download: Callable[[str], bytes | None] | None = None,
     shown_config: Callable[[], str | None] = read_ghostty_config,
 ) -> int:
-    parser = argparse.ArgumentParser(description="Generate the Pokémon background shaders of Ghostty.")
-    parser.add_argument("--config", type=Path, default=Path(__file__).with_name("pokemon.toml"))
+    parser = argparse.ArgumentParser(description=f"Generate the {theme.label} background shaders of Ghostty.")
+    parser.add_argument("--config", type=Path, default=Path(__file__).with_name(f"{theme.name}.toml"))
     parser.add_argument("--out-dir", type=Path, default=Path.home() / ".config" / "ghostty" / "shaders")
-    parser.add_argument("--cache-dir", type=Path, default=default_cache_dir())
+    parser.add_argument("--cache-dir", type=Path)
     arguments = parser.parse_args(argv)
     try:
-        config = load_config(arguments.config)
+        config = load_config(arguments.config, theme)
+        source = theme.source
+        fetch = download or source.download
+        cache_dir = arguments.cache_dir or default_cache_dir(theme, source.commit)
         platform = detect_platform(sys.platform, shown_config())
         names = list(dict.fromkeys(
             name for generation in config.generations for name in generation.walk + generation.fly
         ))
         with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
-            sprites = list(pool.map(lambda name: fetch_sprites(name, arguments.cache_dir, download), names))
+            sprites = list(pool.map(lambda name: fetch_sprites(name, cache_dir, fetch, source), names))
         species = {name: build_species(name, *gifs) for name, gifs in zip(names, sprites)}
         shaders = {
-            generation.name: render_shader(generation, species, config, platform)
+            generation.name: render_shader(generation, species, config, platform, theme)
             for generation in config.generations
         }
-        write_shaders(shaders, arguments.out_dir)
+        write_shaders(shaders, arguments.out_dir, theme)
     except (ShaderError, OSError) as error:
-        print(f"pokemon_shader: {error}", file=sys.stderr)
+        print(f"{theme.name}_shader: {error}", file=sys.stderr)
         return 1
-    print(f"Wrote {len(shaders)} Pokémon shaders to {arguments.out_dir}")
+    print(f"Wrote {len(shaders)} {theme.label} shaders to {arguments.out_dir}")
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

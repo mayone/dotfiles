@@ -1,6 +1,7 @@
 import contextlib
 import http.server
 import io
+import os
 import re
 import shutil
 import struct
@@ -10,6 +11,7 @@ import threading
 import tracemalloc
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import sprite_shader
 from sprite_shader import ShaderError
@@ -18,6 +20,19 @@ RED = (255, 0, 0)
 GREEN = (0, 255, 0)
 BLUE = (0, 0, 255)
 WHITE = (255, 255, 255)
+
+COMMIT = "bc761cd4582d5d22072c42bd00f9f18900d464aa"
+SOURCE = f"https://raw.githubusercontent.com/jakobhoeg/vscode-pokemon/{COMMIT}/media"
+POKEMON_SOURCE = sprite_shader.Source(
+    commit=COMMIT,
+    urls=tuple(
+        f"{SOURCE}/{folder}/{{name}}/default_{{kind}}_8fps.gif" for folder in ("gen1", "gen2", "gen3", "gen4", "gen5")
+    ),
+    page=f"https://github.com/jakobhoeg/vscode-pokemon/tree/{COMMIT}/media",
+    download=sprite_shader.download,
+)
+THEME = sprite_shader.Theme("pokemon", "Pokémon", "Pokémon", "Pokémon", "generation", POKEMON_SOURCE)
+OTHER = sprite_shader.Theme("miffy", "Miffy", "character", "characters", "group", POKEMON_SOURCE)
 
 
 def lzw_encode(min_code_size, indexes, reset_every=None):
@@ -474,7 +489,7 @@ class LoadConfigTest(unittest.TestCase):
     def load(self, text):
         path = self.directory / "pokemon.toml"
         path.write_text(text, encoding="utf-8")
-        return sprite_shader.load_config(path)
+        return sprite_shader.load_config(path, THEME)
 
     # Equivalence Class: every setting and two generation tables — the values, and the tables in file order
     def test_settings_and_generations_load_in_file_order(self):
@@ -592,13 +607,27 @@ class LoadConfigTest(unittest.TestCase):
     # Equivalence Class: a file that does not exist — ShaderError that names the file
     def test_missing_file_is_rejected(self):
         with self.assertRaisesRegex(ShaderError, "missing.toml"):
-            sprite_shader.load_config(self.directory / "missing.toml")
+            sprite_shader.load_config(self.directory / "missing.toml", THEME)
 
-    # Equivalence Class: the pokemon.toml of this repository — loads with at least one generation
-    def test_repository_config_loads(self):
-        config = sprite_shader.load_config(Path(__file__).with_name("pokemon.toml"))
+    # Equivalence Class: a theme with other words — its messages use them, and none says Pokémon or generation
+    def test_messages_use_the_words_of_the_theme(self):
+        cases = {
+            '[home]\nwalk = "miffy"\n': "list of character names",
+            '[home]\nwalk = ["a b"]\n': "a character name has",
+            "[home]\n": "no characters",
+            "scale = 2\n": "no group table",
+            '["a b"]\nwalk = ["miffy"]\n': "group name",
+        }
+        for text, words in cases.items():
+            with self.subTest(text=text):
+                path = self.directory / "miffy.toml"
+                path.write_text(text, encoding="utf-8")
 
-        self.assertTrue(config.generations)
+                with self.assertRaisesRegex(ShaderError, words) as caught:
+                    sprite_shader.load_config(path, OTHER)
+
+                self.assertNotIn("Pokémon", str(caught.exception))
+                self.assertNotIn("generation", str(caught.exception))
 
 
 class DetectPlatformTest(unittest.TestCase):
@@ -675,9 +704,6 @@ class ReadGhosttyConfigTest(unittest.TestCase):
         self.assertIsNone(sprite_shader.read_ghostty_config([]))
 
 
-SOURCE = "https://raw.githubusercontent.com/jakobhoeg/vscode-pokemon/bc761cd4582d5d22072c42bd00f9f18900d464aa/media"
-
-
 def source_url(folder, name, kind):
     return f"{SOURCE}/{folder}/{name}/default_{kind}_8fps.gif"
 
@@ -704,7 +730,7 @@ class FetchSpritesTest(unittest.TestCase):
         (self.cache / "pikachu_walk.gif").write_bytes(b"walk")
         (self.cache / "pikachu_idle.gif").write_bytes(b"idle")
 
-        sprites = sprite_shader.fetch_sprites("pikachu", self.cache, self.downloader({}))
+        sprites = sprite_shader.fetch_sprites("pikachu", self.cache, self.downloader({}), POKEMON_SOURCE)
 
         self.assertEqual(sprites, (b"walk", b"idle"))
         self.assertEqual(self.requested, [])
@@ -713,7 +739,7 @@ class FetchSpritesTest(unittest.TestCase):
     def test_sprites_come_from_the_first_folder_that_has_the_pokemon(self):
         files = {source_url("gen2", "pichu", "walk"): WALK, source_url("gen2", "pichu", "idle"): IDLE}
 
-        sprites = sprite_shader.fetch_sprites("pichu", self.cache, self.downloader(files))
+        sprites = sprite_shader.fetch_sprites("pichu", self.cache, self.downloader(files), POKEMON_SOURCE)
 
         self.assertEqual(sprites, (WALK, IDLE))
         self.assertEqual(
@@ -729,7 +755,7 @@ class FetchSpritesTest(unittest.TestCase):
         (self.cache / "pichu_walk.gif").write_bytes(b"stale")
         files = {source_url("gen1", "pichu", "walk"): WALK, source_url("gen1", "pichu", "idle"): IDLE}
 
-        sprites = sprite_shader.fetch_sprites("pichu", self.cache, self.downloader(files))
+        sprites = sprite_shader.fetch_sprites("pichu", self.cache, self.downloader(files), POKEMON_SOURCE)
 
         self.assertEqual(sprites, (WALK, IDLE))
         self.assertEqual((self.cache / "pichu_walk.gif").read_bytes(), WALK)
@@ -737,7 +763,7 @@ class FetchSpritesTest(unittest.TestCase):
     # Equivalence Class: a Pokémon in no source folder — ShaderError that names it, after one try for each folder
     def test_unknown_pokemon_is_rejected(self):
         with self.assertRaisesRegex(ShaderError, "missingno"):
-            sprite_shader.fetch_sprites("missingno", self.cache, self.downloader({}))
+            sprite_shader.fetch_sprites("missingno", self.cache, self.downloader({}), POKEMON_SOURCE)
 
         self.assertEqual(
             self.requested,
@@ -749,7 +775,7 @@ class FetchSpritesTest(unittest.TestCase):
         files = {source_url("gen1", "pikachu", "walk"): WALK}
 
         with self.assertRaisesRegex(ShaderError, "pikachu"):
-            sprite_shader.fetch_sprites("pikachu", self.cache, self.downloader(files))
+            sprite_shader.fetch_sprites("pikachu", self.cache, self.downloader(files), POKEMON_SOURCE)
 
         self.assertFalse((self.cache / "pikachu_walk.gif").exists())
 
@@ -760,7 +786,7 @@ class FetchSpritesTest(unittest.TestCase):
                 files = {source_url("gen1", "pikachu", "walk"): WALK, source_url("gen1", "pikachu", "idle"): damaged}
 
                 with self.assertRaisesRegex(ShaderError, "pikachu.*idle"):
-                    sprite_shader.fetch_sprites("pikachu", self.cache, self.downloader(files))
+                    sprite_shader.fetch_sprites("pikachu", self.cache, self.downloader(files), POKEMON_SOURCE)
 
                 self.assertFalse((self.cache / "pikachu_walk.gif").exists())
                 self.assertFalse((self.cache / "pikachu_idle.gif").exists())
@@ -773,7 +799,7 @@ class FetchSpritesTest(unittest.TestCase):
             return WALK
 
         with self.assertRaisesRegex(ShaderError, "offline"):
-            sprite_shader.fetch_sprites("pikachu", self.cache, download)
+            sprite_shader.fetch_sprites("pikachu", self.cache, download, POKEMON_SOURCE)
 
         self.assertFalse((self.cache / "pikachu_walk.gif").exists())
 
@@ -859,7 +885,7 @@ void main() { mainImage(color, gl_FragCoord.xy); }
 
 
 def render(walk, fly, platform=LINUX):
-    return sprite_shader.render_shader(sprite_shader.Generation("kanto", walk, fly), SPECIES, SETTINGS, platform)
+    return sprite_shader.render_shader(sprite_shader.Generation("kanto", walk, fly), SPECIES, SETTINGS, platform, THEME)
 
 
 def constant(shader, name):
@@ -951,6 +977,19 @@ class RenderShaderTest(unittest.TestCase):
         self.assertEqual(palette[1:4], [RED, GREEN, BLUE])
         self.assertEqual(palette[17], WHITE)
 
+    # Equivalence Class: the first line of a shader — the generator and the config file of its theme
+    def test_shader_names_the_generator_of_its_theme(self):
+        generation = sprite_shader.Generation("kanto", ("tiny",), ())
+
+        self.assertEqual(
+            render(("tiny",), ()).splitlines()[0],
+            "// Generated by ghostty/pokemon_shader.py from ghostty/pokemon.toml. Do not edit.",
+        )
+        self.assertEqual(
+            sprite_shader.render_shader(generation, SPECIES, SETTINGS, LINUX, OTHER).splitlines()[0],
+            "// Generated by ghostty/miffy_shader.py from ghostty/miffy.toml. Do not edit.",
+        )
+
     # Equivalence Class: a rendered shader with the uniforms of Ghostty — it compiles as GLSL 4.30
     @unittest.skipUnless(shutil.which("glslangValidator"), "glslangValidator is not installed")
     def test_shader_compiles(self):
@@ -971,43 +1010,43 @@ class WriteShadersTest(unittest.TestCase):
 
     # Equivalence Class: an output directory that does not exist — created with one file for each generation
     def test_each_generation_gets_a_file(self):
-        sprite_shader.write_shaders({"gen1": "one", "gen2": "two"}, self.out)
+        sprite_shader.write_shaders({"gen1": "one", "gen2": "two"}, self.out, THEME)
 
         self.assertEqual((self.out / "pokemon-gen1.glsl").read_text(), "one")
         self.assertEqual((self.out / "pokemon-gen2.glsl").read_text(), "two")
 
     # Equivalence Class: a generation that already has a file — the file has the new text
     def test_existing_file_is_replaced(self):
-        sprite_shader.write_shaders({"gen1": "old"}, self.out)
+        sprite_shader.write_shaders({"gen1": "old"}, self.out, THEME)
 
-        sprite_shader.write_shaders({"gen1": "new"}, self.out)
+        sprite_shader.write_shaders({"gen1": "new"}, self.out, THEME)
 
         self.assertEqual((self.out / "pokemon-gen1.glsl").read_text(), "new")
 
     # Equivalence Class: no pokemon.glsl yet — a link to the first generation of the config
     def test_new_link_points_at_the_first_generation(self):
-        sprite_shader.write_shaders({"gen2": "two", "gen1": "one"}, self.out)
+        sprite_shader.write_shaders({"gen2": "two", "gen1": "one"}, self.out, THEME)
 
         self.assertTrue((self.out / "pokemon.glsl").is_symlink())
         self.assertEqual((self.out / "pokemon.glsl").read_text(), "two")
 
     # Equivalence Class: a link to a generation that stays in the config — the link keeps its target
     def test_link_to_a_remaining_generation_stays(self):
-        sprite_shader.write_shaders({"gen1": "one", "gen2": "two"}, self.out)
+        sprite_shader.write_shaders({"gen1": "one", "gen2": "two"}, self.out, THEME)
         (self.out / "pokemon.glsl").unlink()
         (self.out / "pokemon.glsl").symlink_to(self.out / "pokemon-gen2.glsl")
 
-        sprite_shader.write_shaders({"gen1": "one", "gen2": "two"}, self.out)
+        sprite_shader.write_shaders({"gen1": "one", "gen2": "two"}, self.out, THEME)
 
         self.assertEqual((self.out / "pokemon.glsl").read_text(), "two")
 
     # Equivalence Class: a generation that left the config — its file is removed, files of other names stay
     def test_file_of_a_removed_generation_is_deleted(self):
-        sprite_shader.write_shaders({"old": "old", "gen1": "one"}, self.out)
+        sprite_shader.write_shaders({"old": "old", "gen1": "one"}, self.out, THEME)
         (self.out / "cursor.glsl").write_text("cursor")
         (self.out / "notes.txt").write_text("notes")
 
-        sprite_shader.write_shaders({"gen1": "one"}, self.out)
+        sprite_shader.write_shaders({"gen1": "one"}, self.out, THEME)
 
         self.assertFalse((self.out / "pokemon-old.glsl").exists())
         self.assertEqual((self.out / "cursor.glsl").read_text(), "cursor")
@@ -1015,11 +1054,40 @@ class WriteShadersTest(unittest.TestCase):
 
     # Equivalence Class: a link to a generation that left the config — it points at the first generation
     def test_link_to_a_removed_generation_moves(self):
-        sprite_shader.write_shaders({"old": "old", "gen1": "one"}, self.out)
+        sprite_shader.write_shaders({"old": "old", "gen1": "one"}, self.out, THEME)
 
-        sprite_shader.write_shaders({"gen1": "one"}, self.out)
+        sprite_shader.write_shaders({"gen1": "one"}, self.out, THEME)
 
         self.assertEqual((self.out / "pokemon.glsl").read_text(), "one")
+
+    # Equivalence Class: two themes in one directory — each removes and links its own files only
+    def test_themes_share_a_directory(self):
+        sprite_shader.write_shaders({"gen1": "one"}, self.out, THEME)
+        sprite_shader.write_shaders({"home": "two"}, self.out, OTHER)
+
+        sprite_shader.write_shaders({"gen2": "three"}, self.out, THEME)
+
+        self.assertFalse((self.out / "pokemon-gen1.glsl").exists())
+        self.assertEqual((self.out / "miffy-home.glsl").read_text(), "two")
+        self.assertEqual((self.out / "miffy.glsl").read_text(), "two")
+        self.assertEqual((self.out / "pokemon.glsl").read_text(), "three")
+
+
+class DefaultCacheDirTest(unittest.TestCase):
+    # Equivalence Class: XDG_CACHE_HOME is set — the cache of a theme and commit is under it
+    def test_cache_is_under_the_xdg_cache_home(self):
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": "/x"}):
+            self.assertEqual(sprite_shader.default_cache_dir(THEME, "abc"), Path("/x/dotfiles/pokemon-sprites/abc"))
+            self.assertEqual(sprite_shader.default_cache_dir(OTHER, "abc"), Path("/x/dotfiles/miffy-sprites/abc"))
+
+    # Equivalence Class: no XDG_CACHE_HOME — the cache is under ~/.cache
+    def test_cache_falls_back_to_the_home_directory(self):
+        environment = {key: value for key, value in os.environ.items() if key != "XDG_CACHE_HOME"}
+        with mock.patch.dict(os.environ, environment, clear=True):
+            self.assertEqual(
+                sprite_shader.default_cache_dir(OTHER, "abc"),
+                Path.home() / ".cache" / "dotfiles" / "miffy-sprites" / "abc",
+            )
 
 
 class MainTest(unittest.TestCase):
@@ -1042,6 +1110,7 @@ class MainTest(unittest.TestCase):
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             code = sprite_shader.main(
                 ["--config", str(self.config), "--out-dir", str(self.out), "--cache-dir", str(self.cache)],
+                THEME,
                 download=download or self.files.get,
                 shown_config=lambda: shown_config,
             )
@@ -1149,6 +1218,26 @@ class MainTest(unittest.TestCase):
 
         self.assertEqual(code, 1)
         self.assertIn(str(self.config), stderr)
+
+    # Equivalence Class: a theme with another name and label — its own file names, link, success line, and error prefix
+    def test_other_theme_names_its_files_and_messages(self):
+        arguments = ["--config", str(self.config), "--out-dir", str(self.out), "--cache-dir", str(self.cache)]
+        self.config.write_text('[kanto]\nwalk = ["pikachu"]\n', encoding="utf-8")
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = sprite_shader.main(arguments, OTHER, download=self.files.get, shown_config=lambda: None)
+
+        self.assertEqual(code, 0)
+        self.assertEqual((self.out / "miffy.glsl").read_text(), (self.out / "miffy-kanto.glsl").read_text())
+        self.assertIn("Wrote 1 Miffy shaders to", stdout.getvalue())
+
+        self.config.write_text("[kanto]\n", encoding="utf-8")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = sprite_shader.main(arguments, OTHER, download=self.files.get, shown_config=lambda: None)
+
+        self.assertEqual(code, 1)
+        self.assertTrue(stderr.getvalue().startswith("miffy_shader: "), stderr.getvalue())
 
 
 if __name__ == "__main__":
