@@ -531,13 +531,17 @@ def render_shader(
     first_words = []
     palette = []
     words: list[int] = []
+    first_word_of: dict[tuple[int, ...], int] = {}
     for name in names:
         entry = species[name]
-        first_words.append(len(words))
+        packed = tuple(pack_frames(entry.walk + entry.idle))
+        if packed not in first_word_of:
+            first_word_of[packed] = len(words)
+            words.extend(packed)
+        first_words.append(first_word_of[packed])
         unused = [(0, 0, 0)] * (MAX_COLORS - len(entry.palette))
         for color in ((0, 0, 0), *entry.palette, *unused):
             palette.append("    vec3({:.4f}, {:.4f}, {:.4f})".format(*(part / 255 for part in color)))
-        words.extend(pack_frames(entry.walk + entry.idle))
     rows = [", ".join(f"0x{word:08X}u" for word in words[start:start + 8]) for start in range(0, len(words), 8)]
     return SHADER_TEMPLATE.format(
         theme=theme.name,

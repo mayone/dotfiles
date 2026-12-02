@@ -977,6 +977,23 @@ class RenderShaderTest(unittest.TestCase):
         self.assertEqual(palette[1:4], [RED, GREEN, BLUE])
         self.assertEqual(palette[17], WHITE)
 
+    # Equivalence Class: two species with the same pixels and other palettes — one set of words, and a palette for each
+    def test_species_with_the_same_pixels_share_their_words(self):
+        recolored = sprite_shader.Species(side=8, walk=TINY.walk, idle=TINY.idle, palette=(WHITE, RED, BLUE))
+
+        shader = sprite_shader.render_shader(
+            sprite_shader.Generation("kanto", ("tiny", "recolored", "large"), ()),
+            {**SPECIES, "recolored": recolored},
+            SETTINGS,
+            LINUX,
+            THEME,
+        )
+
+        self.assertEqual(integers(shader, "FIRST_WORD"), [0, 0, 24])
+        self.assertEqual(len(words(shader)), 24 + 64)
+        self.assertEqual(colors(shader)[1:4], [RED, GREEN, BLUE])
+        self.assertEqual(colors(shader)[17:20], [WHITE, RED, BLUE])
+
     # Equivalence Class: the first line of a shader — the generator and the config file of its theme
     def test_shader_names_the_generator_of_its_theme(self):
         generation = sprite_shader.Generation("kanto", ("tiny",), ())
