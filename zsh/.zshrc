@@ -187,13 +187,13 @@ gsync() {
 
 # The sprite backgrounds: point pokemon.glsl at another generation and
 # miffy.glsl at another group, so that the next window, tab, or split shows
-# other sprites than this one. Both links change, whichever of them Ghostty
-# loads. ghostty/apply.sh generates the shaders. Only a shell that Ghostty
-# starts does this: in a tmux or herdr pane, TERM_PROGRAM has another value.
-# zf_ln and zf_mv are builtins, so no process starts, and nothing prints under
-# the instant prompt. The new link gets another name first and then replaces
-# the old one in one rename, so a window that starts at the same time does not
-# find the link missing
+# other sprites than this one. Both links change, whichever of them
+# sprites.glsl points at. ghostty/apply.sh generates the shaders. Only a
+# shell that Ghostty starts does this: in a tmux or herdr pane, TERM_PROGRAM
+# has another value. zf_ln and zf_mv are builtins, so no process starts, and
+# nothing prints under the instant prompt. The new link gets another name
+# first and then replaces the old one in one rename, so a window that starts
+# at the same time does not find the link missing
 _zshrc_ghostty_shaders() {
   local link
   local -a shaders
@@ -209,6 +209,74 @@ _zshrc_ghostty_shaders() {
 }
 [[ $TERM_PROGRAM != ghostty ]] || _zshrc_ghostty_shaders
 unfunction _zshrc_ghostty_shaders
+
+# sprites picks the sprite background of this machine. config.ghostty loads
+# sprites.glsl, a link to pokemon.glsl or miffy.glsl next to it, and
+# ghostty/apply.sh points it at pokemon.glsl the first time. `sprites miffy`
+# points it at miffy.glsl, and `sprites none` at none.glsl, which does not
+# exist: Ghostty skips it and draws no sprites. `sprites` alone prints the
+# theme. New windows, tabs, and splits show the change at once. As above, the
+# new link gets another name first and replaces the old one in one rename
+_sprites_themes() {
+  # The themes, in reply: the links here that reach a shader, with letters,
+  # digits, and underscores in the name. sprites and none are not themes
+  reply=( $HOME/.config/ghostty/shaders/*.glsl(N@-.:t:r) )
+  reply=( ${reply:#*[^A-Za-z0-9_]*} )
+  reply=( ${reply:#(sprites|none)} )
+}
+sprites() {
+  local dir=$HOME/.config/ghostty/shaders
+  local link=$dir/sprites.glsl theme key
+  local -a reply target
+  if (( $# > 1 )); then
+    print -ru2 -- "usage: sprites [theme|none]"
+    return 2
+  fi
+  if [[ -e $link && ! -L $link ]]; then
+    print -ru2 -- "sprites: $link is a file, not a link: move it away, then run sprites again"
+    return 1
+  fi
+  _sprites_themes
+  if (( ! $# )); then
+    if [[ ! -L $link ]]; then
+      print -ru2 -- "sprites: no theme is set: run ghostty/apply.sh"
+      return 1
+    fi
+    zmodload -F zsh/stat b:zstat && zstat -A target -L +link -- $link || return 1
+    theme=${target[1]:t:r}
+    print -r -- $theme
+    if [[ $theme != none ]] && (( ! ${reply[(Ie)$theme]} )); then
+      print -ru2 -- "sprites: no $theme shaders in $dir: run ghostty/apply.sh"
+      return 1
+    fi
+    return 0
+  fi
+  theme=$1
+  if [[ $theme != none ]]; then
+    if [[ -z $theme || $theme == *[^A-Za-z0-9_]* || $theme == sprites ]]; then
+      print -ru2 -- "sprites: $theme is not a theme"
+      return 1
+    fi
+    if (( ! ${reply[(Ie)$theme]} )); then
+      print -ru2 -- "sprites: no $theme shaders in $dir: run ghostty/apply.sh"
+      return 1
+    fi
+  fi
+  zmodload -F zsh/files b:zf_ln b:zf_mv &&
+    zf_ln -sf -- $theme.glsl $link.$$ &&
+    zf_mv -f -- $link.$$ $link || return 1
+  [[ $OSTYPE == darwin* ]] && key='⌘⇧,' || key='ctrl+shift+,'
+  [[ $theme != none ]] || theme='no sprites'
+  print -r -- "New windows show $theme: press $key to reload the config and switch the open ones"
+}
+_sprites() {
+  local -a reply
+  _sprites_themes
+  (( CURRENT == 2 )) && compadd -- $reply none
+}
+# compdef does not exist before compinit, which runs after the first prompt
+# (Load plugins, below): zinit saves the call and makes it after compinit
+(( ! $+functions[zicompdef] )) || zicompdef _sprites sprites
 
 #
 # Load plugins
