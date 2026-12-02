@@ -185,24 +185,30 @@ gsync() {
 # Ghostty
 #
 
-# The Pokémon background: point pokemon.glsl at another generation, so that the
-# next window, tab, or split shows other Pokémon than this one. ghostty/apply.sh
-# generates the shaders. Only a shell that Ghostty starts does this: in a tmux
-# or herdr pane, TERM_PROGRAM has another value. zf_ln and zf_mv are builtins,
-# so no process starts, and nothing prints under the instant prompt. The new
-# link gets another name first and then replaces the old one in one rename, so
-# a window that starts at the same time does not find pokemon.glsl missing
-_zshrc_pokemon_shader() {
-  local link=$HOME/.config/ghostty/shaders/pokemon.glsl
-  local -a shaders=( ${link:h}/pokemon-*.glsl(N:A) )
-  shaders=( ${shaders:#${link:A}} )
-  if (( $#shaders )) && zmodload -F zsh/files b:zf_ln b:zf_mv 2>/dev/null; then
+# The sprite backgrounds: point pokemon.glsl at another generation and
+# miffy.glsl at another group, so that the next window, tab, or split shows
+# other sprites than this one. Both links change, whichever of them Ghostty
+# loads. ghostty/apply.sh generates the shaders. Only a shell that Ghostty
+# starts does this: in a tmux or herdr pane, TERM_PROGRAM has another value.
+# zf_ln and zf_mv are builtins, so no process starts, and nothing prints under
+# the instant prompt. The new link gets another name first and then replaces
+# the old one in one rename, so a window that starts at the same time does not
+# find the link missing
+_zshrc_ghostty_shaders() {
+  local link
+  local -a shaders
+  for link in $HOME/.config/ghostty/shaders/{pokemon,miffy}.glsl; do
+    shaders=( ${link:r}-*.glsl(N:A) )
+    shaders=( ${shaders:#${link:A}} )
+    (( $#shaders )) || continue
+    zmodload -F zsh/files b:zf_ln b:zf_mv 2>/dev/null || return 0
     zf_ln -sf -- $shaders[RANDOM%$#shaders+1] $link.$$ 2>/dev/null &&
       zf_mv -f -- $link.$$ $link 2>/dev/null
-  fi
+  done
+  return 0
 }
-[[ $TERM_PROGRAM != ghostty ]] || _zshrc_pokemon_shader
-unfunction _zshrc_pokemon_shader
+[[ $TERM_PROGRAM != ghostty ]] || _zshrc_ghostty_shaders
+unfunction _zshrc_ghostty_shaders
 
 #
 # Load plugins
