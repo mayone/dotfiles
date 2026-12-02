@@ -106,8 +106,6 @@ ghostty/apply.sh
 
 It links `ghostty/config.ghostty` to `~/.config/ghostty/config.ghostty`, and the font size file of the OS, `ghostty/macos.ghostty` or `ghostty/linux.ghostty`, next to it. `config.ghostty` loads both with `config-file = ?...`, and Ghostty skips the one that is not linked. The sizes differ because Ghostty converts points at 72 dpi on macOS and at 96 dpi on Linux: 16 on macOS is the size of 12 on Linux. The script also moves an existing `~/.config/ghostty/config` to `config.bak`, because Ghostty loads that file next to `config.ghostty`.
 
-`config.ghostty` also loads `~/.config/ghostty/local.ghostty` after itself when that file exists. It holds the settings of one machine and is not in this repo: the script neither creates nor links it.
-
 `TERM` stays `xterm-ghostty`: the `sudo` shell integration feature keeps its terminfo under `sudo`, and `ssh-env` sends `xterm-256color` to SSH hosts. Ghostty already sends `ESC b` and `ESC f` for `⌥←` and `⌥→`, so it needs no key mapping. Ghostty reads the files through the links: after a change, press `⌘⇧,` (`ctrl+shift+,` on Linux) to reload them. `ghostty +show-config --default --docs` shows all the options.
 
 The links point into the checkout that runs `ghostty/apply.sh`, so run it from the main checkout: it refuses to run from a worktree. On a branch without `ghostty/`, Ghostty starts with its defaults.
@@ -115,21 +113,14 @@ The links point into the checkout that runs `ghostty/apply.sh`, so run it from t
 ### Pokémon background
 `ghostty/apply.sh` also runs `ghostty/pokemon_shader.py`, which makes Ghostty draw Pokémon behind the text. Each one walks to a random point and rests there, and the ones in a `fly` list also hover up and down. Text and cells with their own background color stay in front, and the animation runs only in the focused window. A Pokémon color that would make the default text hard to read behind it gets darker, so that the text keeps a contrast of 3 to 1. A machine can show [Miffy and her friends](#miffy-background) instead.
 
-The script reads `ghostty/pokemon.toml`, downloads the sprites of its Pokémon from a pinned commit of [jakobhoeg/vscode-pokemon](https://github.com/jakobhoeg/vscode-pokemon) to `~/.cache/dotfiles/pokemon-sprites`, and writes one shader for each generation table to `~/.config/ghostty/shaders/pokemon-<table>.glsl`. `pokemon.glsl` in that directory is a link to one of them, and `config.ghostty` loads it. The sprites belong to Nintendo, Creatures, and GAME FREAK: they and the shaders that contain them stay out of this repo. The script needs Python 3.11 or later, and the network for a Pokémon that is not in the cache. When it fails, `ghostty/apply.sh` prints a warning and Ghostty stays as it was. The shaders need Ghostty 1.3 or later: an older Ghostty does not compile them and shows no Pokémon.
+The script reads `ghostty/pokemon.toml`, downloads the sprites of its Pokémon from a pinned commit of [jakobhoeg/vscode-pokemon](https://github.com/jakobhoeg/vscode-pokemon) to `~/.cache/dotfiles/pokemon-sprites`, and writes one shader for each generation table to `~/.config/ghostty/shaders/pokemon-<table>.glsl`. `pokemon.glsl` in that directory is a link to one of them. The sprites belong to Nintendo, Creatures, and GAME FREAK: they and the shaders that contain them stay out of this repo. The script needs Python 3.11 or later, and the network for a Pokémon that is not in the cache. When it fails, `ghostty/apply.sh` prints a warning and Ghostty stays as it was. The shaders need Ghostty 1.3 or later: an older Ghostty does not compile them and shows no Pokémon.
 
 Each shell that Ghostty starts points the link at another generation (`_zshrc_ghostty_shaders` in `zsh/.zshrc`), so the next window, tab, or split shows other Pokémon. The same function points the Miffy link at another group. A shell in tmux or herdr does not change the links. On Linux, a pane also reloads the shader when a split opens or closes next to it.
 
-To change the Pokémon, their size, opacity, speed, or the contrast of the text, edit `ghostty/pokemon.toml`, run `ghostty/apply.sh`, and reload the Ghostty config or open a new window. Run `ghostty/apply.sh` also after a change of `alpha-blending` in the Ghostty config, because the script writes the shaders for the color space that is set when it runs. To turn the background off, remove the `custom-shader` line from `ghostty/config.ghostty` and reload the config. In a window that stays open for several days the Pokémon move in visible steps, because Ghostty gives the shader the time as a 32-bit float: a new window moves smoothly again.
+To change the Pokémon, their size, opacity, speed, or the contrast of the text, edit `ghostty/pokemon.toml`, run `ghostty/apply.sh`, and reload the Ghostty config or open a new window. Run `ghostty/apply.sh` also after a change of `alpha-blending` in the Ghostty config, because the script writes the shaders for the color space that is set when it runs. To turn the background off on one machine, run `sprites none` (see [Switching the background](#switching-the-background)). To turn it off on every machine, remove the `custom-shader` line from `ghostty/config.ghostty` and reload the config. In a window that stays open for several days the Pokémon move in visible steps, because Ghostty gives the shader the time as a 32-bit float: a new window moves smoothly again.
 
 ### Miffy background
-`ghostty/apply.sh` also runs `ghostty/miffy_shader.py`, which writes shaders that draw Miffy and her friends instead of Pokémon. They walk, rest, and fly in the same way, and the text stays readable in the same way. `config.ghostty` loads the Pokémon shader, so a machine shows Miffy only when its `~/.config/ghostty/local.ghostty` has these two lines:
-
-```
-custom-shader =
-custom-shader = ?~/.config/ghostty/shaders/miffy.glsl
-```
-
-The empty value removes the Pokémon shader. Without that line, Ghostty runs both shaders and draws both sets of sprites. To go back to Pokémon, delete the two lines. With only the first line, the machine has no background. Reload the Ghostty config after each change.
+`ghostty/apply.sh` also runs `ghostty/miffy_shader.py`, which writes shaders that draw Miffy and her friends instead of Pokémon. They walk, rest, and fly in the same way, and the text stays readable in the same way. `sprites miffy` shows them on this machine: see [Switching the background](#switching-the-background).
 
 The script reads `ghostty/miffy.toml`. `repository` and `commit` name a GitHub repository and a full commit SHA of it, and each table is one group of sprites that show up together: the script writes `~/.config/ghostty/shaders/miffy-<table>.glsl` for each, and `miffy.glsl` is a link to one of them. The other settings are those of `ghostty/pokemon.toml`. `gh` downloads the sprites of that commit to `~/.cache/dotfiles/miffy-sprites`, so the script needs `gh` with a login that can read the repository, except when every sprite is already in the cache. On a new machine, `./install.sh` runs `ghostty/apply.sh` before you log in to `gh`: run `ghostty/apply.sh` again after `gh auth login`.
 
@@ -137,8 +128,22 @@ The repository in `ghostty/miffy.toml` is private. With another login, or withou
 
 To use your own sprites, put them in a GitHub repository as `sprites/<name>/walk.gif` and `sprites/<name>/idle.gif`, set `repository` and `commit` in `ghostty/miffy.toml`, list the names in its tables, and run `ghostty/apply.sh`. A name has letters, digits, and underscores only. Each GIF is square, with a side that is a multiple of 8 and at most 96 pixels, without interlace, and with at most 64 frames. The two files of a sprite have the same size and at most 15 colors together. The frames of `walk.gif` face right: the shader mirrors them for the other direction. After a new commit of the sprites, put its SHA into `commit` and run `ghostty/apply.sh` again.
 
+### Switching the background
+`config.ghostty` loads `~/.config/ghostty/shaders/sprites.glsl`, a link to `pokemon.glsl` or `miffy.glsl` next to it. The first run of `ghostty/apply.sh` points it at `pokemon.glsl`, and later runs of `ghostty/apply.sh` and `./install.sh` keep it. `sprites` in `zsh/.zshrc` changes it on this machine:
+
+```
+sprites miffy     # Miffy and her friends
+sprites pokemon   # Pokémon
+sprites none      # no background
+sprites           # print the theme, or none
+```
+
+Tab completes the names. `sprites` takes a theme only when `ghostty/apply.sh` wrote its shaders: on a machine that cannot read the Miffy sprites, `sprites miffy` says that there are no Miffy shaders and changes nothing. New windows, tabs, and splits show the change at once. To switch the open ones too, press `⌘⇧,` (`ctrl+shift+,` on Linux), which reloads the config.
+
+A machine that was set up before `sprites.glsl` existed has no such link: run `ghostty/apply.sh` once, or Ghostty shows no background after it reloads the config.
+
 ### Tests of the background scripts
-`python3 -m unittest discover -s ghostty -p 'test_*.py'` runs the tests: `test_sprite_shader.py` for `ghostty/sprite_shader.py`, the generator that both backgrounds share, and `test_pokemon_shader.py` and `test_miffy_shader.py` for the two scripts that run it. With `glslangValidator` on the `PATH`, one of them also compiles a shader.
+`python3 -m unittest discover -s ghostty -p 'test_*.py'` runs the tests: `test_sprite_shader.py` for `ghostty/sprite_shader.py`, the generator that both backgrounds share, `test_pokemon_shader.py` and `test_miffy_shader.py` for the two scripts that run it, `test_sprites.py` for `sprites` in `zsh/.zshrc`, and `test_apply.py` for the link that `ghostty/apply.sh` makes. With `glslangValidator` on the `PATH`, one of them also compiles a shader.
 
 ## Claude Code statusline
 `./install.sh` sets it up. On a machine that is already set up, run:
