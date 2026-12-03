@@ -31,7 +31,9 @@ class ApplyTest(unittest.TestCase):
         bin_dir = root / "bin"
         bin_dir.mkdir()
         python3 = bin_dir / "python3"
-        python3.write_text(f"#!/bin/sh\nexit {generator_exit}\n", encoding="utf-8")
+        python3.write_text(
+            f'#!/bin/sh\nbasename "$1" >>"$HOME/generators.log"\nexit {generator_exit}\n', encoding="utf-8"
+        )
         python3.chmod(0o755)
         environment = {key: value for key, value in os.environ.items() if key != "XDG_CONFIG_HOME"}
         environment.update(HOME=str(self.home), PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
@@ -100,6 +102,21 @@ class ApplyTest(unittest.TestCase):
 
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(os.readlink(link), "pokemon.glsl")
+
+    # Equivalence Class: the generators of the three themes, which all succeed or all fail — each runs once: Pokémon, then Poké Ball, then Miffy
+    def test_every_theme_generator_runs(self):
+        for bash in BASHES:
+            for generator_exit in (0, 1):
+                with self.subTest(bash=bash, generator_exit=generator_exit):
+                    self.make_home()
+
+                    result = self.apply(bash, generator_exit=generator_exit)
+
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(
+                        (self.home / "generators.log").read_text(encoding="utf-8").splitlines(),
+                        ["pokemon_shader.py", "pokeball_shader.py", "miffy_shader.py"],
+                    )
 
 
 if __name__ == "__main__":

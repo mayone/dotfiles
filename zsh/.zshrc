@@ -185,10 +185,10 @@ gsync() {
 # Ghostty
 #
 
-# The sprite backgrounds: point pokemon.glsl at another generation and
-# miffy.glsl at another group, so that the next window, tab, or split shows
-# other sprites than this one. Both links change, whichever of them
-# sprites.glsl points at. ghostty/apply.sh generates the shaders. Only a
+# The sprite backgrounds: point pokemon.glsl at another generation, and
+# pokeball.glsl and miffy.glsl at another group, so that the next window, tab,
+# or split shows other sprites than this one. Every link changes, whichever
+# of them sprites.glsl points at. ghostty/apply.sh generates the shaders. Only a
 # shell that Ghostty starts does this: in a tmux or herdr pane, TERM_PROGRAM
 # has another value. zf_ln and zf_mv are builtins, so no process starts, and
 # nothing prints under the instant prompt. The new link gets another name
@@ -197,7 +197,7 @@ gsync() {
 _zshrc_ghostty_shaders() {
   local link
   local -a shaders
-  for link in $HOME/.config/ghostty/shaders/{pokemon,miffy}.glsl; do
+  for link in $HOME/.config/ghostty/shaders/{pokemon,pokeball,miffy}.glsl; do
     shaders=( ${link:r}-*.glsl(N:A) )
     shaders=( ${shaders:#${link:A}} )
     (( $#shaders )) || continue
@@ -211,7 +211,7 @@ _zshrc_ghostty_shaders() {
 unfunction _zshrc_ghostty_shaders
 
 # sprites picks the sprite background of this machine. config.ghostty loads
-# sprites.glsl, a link to pokemon.glsl or miffy.glsl next to it, and
+# sprites.glsl, a link to pokemon.glsl, pokeball.glsl, or miffy.glsl next to it, and
 # ghostty/apply.sh points it at pokemon.glsl the first time. `sprites miffy`
 # points it at miffy.glsl, and `sprites none` at none.glsl, which does not
 # exist: Ghostty skips it and draws no sprites. `sprites` alone prints the
