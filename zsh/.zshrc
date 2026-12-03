@@ -232,6 +232,10 @@ sprites() {
     print -ru2 -- "usage: sprites [theme|none]"
     return 2
   fi
+  if [[ ! -d $dir ]]; then
+    print -ru2 -- "sprites: $dir does not exist: run ghostty/apply.sh"
+    return 1
+  fi
   # zf_mv would move the new link into a directory instead of replacing it
   if [[ -d $link ]]; then
     print -ru2 -- "sprites: $link is a directory: move it away, then run sprites again"

@@ -112,6 +112,21 @@ class SpritesTest(unittest.TestCase):
             (1, "", "sprites: no theme is set: run ghostty/apply.sh\n"),
         )
 
+    # Equivalence Class: a machine where ghostty/apply.sh never ran, without the shaders directory — exit 1 with what to run, and nothing is made
+    def test_without_the_shaders_directory_it_says_to_run_apply(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shaders = self.home / ".config" / "ghostty" / "shaders"
+
+        for arguments in ((), ("none",), ("miffy",)):
+            with self.subTest(arguments=arguments):
+                result = self.sprites(*arguments)
+
+                self.assertEqual(
+                    (result.returncode, result.stdout, result.stderr),
+                    (1, "", f"sprites: {shaders} does not exist: run ghostty/apply.sh\n"),
+                )
+        self.assertFalse(os.path.lexists(self.home / ".config"))
+
     # Equivalence Class: no argument and a link to a theme that lost its shaders — the theme, then exit 1 with what to run
     def test_without_an_argument_a_theme_without_shaders_is_reported(self):
         self.link.unlink()
