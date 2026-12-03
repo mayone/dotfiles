@@ -908,7 +908,7 @@ float sinceBallChange() {
 int kickedKind(int scene, int kicker) {
     int first = int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0x51u) % uint(BALLS));
     if (kicker == 0 || BALLS < 2) return first;
-    int other = int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0xA7u) % uint(BALLS - 1));
+    int other = int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0xA7u) % uint(max(BALLS - 1, 1)));
     return other >= first ? other + 1 : other;
 }
 

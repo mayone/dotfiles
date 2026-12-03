@@ -1994,12 +1994,20 @@ class RenderBallsTest(unittest.TestCase):
                     for start in range(2 * count):
                         self.assertEqual(len(set(kinds[start:start + left])), left)
 
+    # Equivalence Class: one kind of ball and two kickers — no remainder by BALLS - 1, which is 0 there, not even in the branch that never runs
+    def test_one_kind_takes_no_remainder_by_zero(self):
+        shader = render_balls(names=("dot",), walk=("tiny", "large"))
+
+        self.assertEqual((constant(shader, "BALLS"), constant(shader, "KICKERS")), ("1", "2"))
+        self.assertNotIn("% uint(BALLS - 1)", shader)
+        self.assertIn("% uint(max(BALLS - 1, 1))", shader)
+
     # Equivalence Class: the kind functions of a shader with balls — the second kicked kind skips the first, and the wobbling ball skips every kicked kind, as the model of the test above does
     def test_kinds_follow_the_model(self):
         shader = render_balls()
 
         for line in (
-            "int other = int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0xA7u) % uint(BALLS - 1));",
+            "int other = int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0xA7u) % uint(max(BALLS - 1, 1)));",
             "return other >= first ? other + 1 : other;",
             "int left = BALLS - KICKERS;",
             "if (left < 1) return kickedKind(scene, 0);",
