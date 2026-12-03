@@ -8,7 +8,7 @@ import miffy_shader
 import sprite_shader
 from test_sprite_shader import RED, sprite_gif
 
-SPRITE_NAMES = {"miffy", "miffy_blue", "miffy_yellow", "miffy_green", "melanie", "bird", "butterfly"}
+SPRITE_NAMES = {"miffy", "miffy_blue", "miffy_yellow", "miffy_green", "melanie", "bird", "butterfly", "bunny"}
 SHA = "a" * 40
 
 
