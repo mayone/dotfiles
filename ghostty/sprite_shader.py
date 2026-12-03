@@ -1,0 +1,720 @@
+import argparse
+import http.client
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import tomllib
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+MAX_SIDE = 96
+MAX_FRAMES = 64
+MAX_COLORS = 15
+DEFAULT_SETTINGS = {"scale": 3.0, "opacity": 0.6, "speed": 24.0, "segment": 24.0, "contrast": 3.0}
+SPRITE_NAME = re.compile(r"[A-Za-z0-9_]+")
+GENERATION_NAME = re.compile(r"[A-Za-z0-9_-]+")
+SOURCE_SETTINGS = {
+    "repository": (re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"), "a GitHub repository as owner/name"),
+    "commit": (re.compile(r"[0-9a-f]{40}"), "a full commit SHA of 40 lowercase hexadecimal digits"),
+}
+SKIPPED = 3
+GHOSTTY_APP = "/Applications/Ghostty.app/Contents/MacOS/ghostty"
+MAX_DOWNLOAD_BYTES = 1 << 20
+GH_TIMEOUT = 20
+GH_NOT_LOGGED_IN = 4
+GH_NOT_FOUND = "(HTTP 404)"
+GITHUB_REPOSITORY_URL = "https://api.github.com/repos/{repository}"
+GITHUB_FILE_URL = re.compile(r"https://api\.github\.com/repos/([^/]+/[^/]+)/.+")
+DOWNLOAD_WORKERS = 8
+GIF_SIGNATURES = (b"GIF87a", b"GIF89a")
+GIF_EXTENSION = 0x21
+GIF_GRAPHIC_CONTROL = 0xF9
+GIF_IMAGE = 0x2C
+GIF_TRAILER = 0x3B
+GIF_COLOR_TABLE_FLAG = 0x80
+GIF_INTERLACE_FLAG = 0x40
+GIF_TRANSPARENCY_FLAG = 0x01
+GIF_DISPOSE_TO_BACKGROUND = 2
+GIF_DISPOSE_TO_PREVIOUS = 3
+
+Color = tuple[int, int, int]
+Pixel = Color | None
+
+
+class ShaderError(Exception):
+    pass
+
+
+class SourceUnavailable(ShaderError):
+    pass
+
+
+@dataclass(frozen=True)
+class Source:
+    commit: str
+    urls: tuple[str, ...]
+    page: str
+    download: Callable[[str], bytes | None]
+
+
+@dataclass(frozen=True)
+class Theme:
+    name: str
+    label: str
+    sprite: str
+    sprites: str
+    group: str
+    source: Source | None
+
+
+@dataclass(frozen=True)
+class Generation:
+    name: str
+    walk: tuple[str, ...]
+    fly: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Config:
+    scale: float
+    opacity: float
+    speed: float
+    segment: float
+    contrast: float
+    generations: tuple[Generation, ...]
+    repository: str | None = None
+    commit: str | None = None
+
+
+def load_config(path: Path, theme: Theme) -> Config:
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+        return _parse_config(raw, theme)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ShaderError) as error:
+        raise ShaderError(f"{path}: {error}") from error
+
+
+def _parse_config(raw: dict, theme: Theme) -> Config:
+    settings = dict(DEFAULT_SETTINGS)
+    source: dict[str, str] = {}
+    generations = []
+    for key, value in raw.items():
+        if isinstance(value, dict):
+            generations.append(_parse_generation(key, value, theme))
+        elif theme.source is None and key in SOURCE_SETTINGS:
+            pattern, form = SOURCE_SETTINGS[key]
+            if not isinstance(value, str) or not pattern.fullmatch(value):
+                raise ShaderError(f"{key} must be {form}")
+            source[key] = value
+        elif key in settings:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
+                raise ShaderError(f"{key} must be a number above 0")
+            settings[key] = float(value)
+        else:
+            raise ShaderError(f"unknown setting {key!r}")
+    if settings["opacity"] > 1:
+        raise ShaderError("opacity must be 1 or less")
+    if settings["contrast"] < 1:
+        raise ShaderError("contrast must be 1 or more")
+    if not generations:
+        raise ShaderError(f"no {theme.group} table")
+    if theme.source is None:
+        for key, (_, form) in SOURCE_SETTINGS.items():
+            if key not in source:
+                raise ShaderError(f"no {key}: set it to {form}")
+    return Config(**settings, generations=tuple(generations), **source)
+
+
+def _parse_generation(name: str, table: dict, theme: Theme) -> Generation:
+    if not GENERATION_NAME.fullmatch(name):
+        raise ShaderError(f"{theme.group} name {name!r} can have letters, digits, underscores, and hyphens only")
+    lists: dict[str, tuple[str, ...]] = {"walk": (), "fly": ()}
+    for key, value in table.items():
+        if key not in lists:
+            raise ShaderError(f"[{name}]: unknown key {key!r}")
+        if not isinstance(value, list):
+            raise ShaderError(f"[{name}]: {key} must be a list of {theme.sprite} names")
+        for item in value:
+            if not isinstance(item, str) or not SPRITE_NAME.fullmatch(item):
+                raise ShaderError(
+                    f"[{name}]: {key} has {item!r}, and a {theme.sprite} name has letters, digits, and underscores only"
+                )
+        lists[key] = tuple(value)
+    if not lists["walk"] and not lists["fly"]:
+        raise ShaderError(f"[{name}]: no {theme.sprites}")
+    return Generation(name, lists["walk"], lists["fly"])
+
+
+@dataclass(frozen=True)
+class Platform:
+    linear: bool
+    y_down: bool
+
+
+def detect_platform(system: str, shown_config: str | None) -> Platform:
+    blending = "native" if system == "darwin" else "linear-corrected"
+    for line in (shown_config or "").splitlines():
+        key, separator, value = line.partition("=")
+        if separator and key.strip() == "alpha-blending":
+            blending = value.strip()
+    return Platform(linear=blending != "native", y_down=system == "darwin")
+
+
+def read_ghostty_config(executables: Sequence[str] | None = None) -> str | None:
+    if executables is None:
+        executables = [path for path in (shutil.which("ghostty"), GHOSTTY_APP) if path]
+    for executable in executables:
+        try:
+            result = subprocess.run([executable, "+show-config"], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode == 0:
+            return result.stdout
+    return None
+
+
+def fetch_sprites(
+    name: str, cache_dir: Path, download: Callable[[str], bytes | None], source: Source
+) -> tuple[bytes, bytes]:
+    walk_path = cache_dir / f"{name}_walk.gif"
+    idle_path = cache_dir / f"{name}_idle.gif"
+    if walk_path.is_file() and idle_path.is_file():
+        return walk_path.read_bytes(), idle_path.read_bytes()
+    for url in source.urls:
+        walk = download(url.format(name=name, kind="walk"))
+        if walk is None:
+            continue
+        idle = download(url.format(name=name, kind="idle"))
+        if idle is None:
+            raise ShaderError(f"{name}: the sprite source has a walk sprite but no idle sprite")
+        for kind, data in (("walk", walk), ("idle", idle)):
+            try:
+                decode_gif(data)
+            except ShaderError as error:
+                raise ShaderError(f"{name}: the downloaded {kind} sprite is not a usable GIF: {error}") from error
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        write_atomically(walk_path, walk)
+        write_atomically(idle_path, idle)
+        return walk, idle
+    raise ShaderError(f"{name}: not in the sprite source, see the names at {source.page}")
+
+
+def download(url: str) -> bytes | None:
+    try:
+        with urllib.request.urlopen(url, timeout=20) as response:
+            data = response.read(MAX_DOWNLOAD_BYTES + 1)
+    except urllib.error.HTTPError as error:
+        error.close()
+        if error.code == 404:
+            return None
+        raise ShaderError(f"cannot download {url}: HTTP {error.code}") from error
+    except (OSError, http.client.HTTPException) as error:
+        raise ShaderError(f"cannot download {url}: {str(error) or type(error).__name__}") from error
+    if len(data) > MAX_DOWNLOAD_BYTES:
+        raise ShaderError(f"cannot download {url}: more than {MAX_DOWNLOAD_BYTES} bytes")
+    return data
+
+
+def github_source(repository: str, commit: str) -> Source:
+    return Source(
+        commit=commit,
+        urls=(f"https://api.github.com/repos/{repository}/contents/sprites/{{name}}/{{kind}}.gif?ref={commit}",),
+        page=f"https://github.com/{repository}/tree/{commit}/sprites",
+        download=gh_download,
+    )
+
+
+def resolve_source(theme: Theme, config: Config) -> Source:
+    return theme.source or github_source(config.repository, config.commit)
+
+
+def gh_download(
+    url: str,
+    *,
+    executable: str | None = None,
+    run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> bytes | None:
+    file_url = GITHUB_FILE_URL.fullmatch(url)
+    if file_url is None:
+        raise ShaderError(f"cannot download {url}: gh downloads the files of a repository on api.github.com only")
+    gh = executable or shutil.which("gh")
+    if gh is None:
+        raise SourceUnavailable("gh is not on the PATH: install gh, run gh auth login, then ghostty/apply.sh again")
+    result = _run_gh(run, [gh, "api", "-H", "Accept: application/vnd.github.raw", url], url)
+    if result.returncode == 0:
+        if len(result.stdout) > MAX_DOWNLOAD_BYTES:
+            raise ShaderError(f"cannot download {url}: more than {MAX_DOWNLOAD_BYTES} bytes")
+        return result.stdout
+    if not _gh_found_nothing(result):
+        raise ShaderError(f"cannot download {url}: {_gh_reason(result)}")
+    repository = file_url.group(1)
+    probe = _run_gh(run, [gh, "api", GITHUB_REPOSITORY_URL.format(repository=repository)], url)
+    if probe.returncode == 0:
+        return None
+    if _gh_found_nothing(probe):
+        raise SourceUnavailable(f"gh cannot read {repository}: it is private or does not exist")
+    raise ShaderError(f"cannot download {url}: {_gh_reason(probe)}")
+
+
+def _run_gh(
+    run: Callable[..., subprocess.CompletedProcess], command: Sequence[str], url: str
+) -> subprocess.CompletedProcess:
+    try:
+        result = run(command, capture_output=True, timeout=GH_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ShaderError(f"cannot download {url}: {str(error) or type(error).__name__}") from error
+    if result.returncode == GH_NOT_LOGGED_IN:
+        raise SourceUnavailable("gh is not logged in: run gh auth login, then ghostty/apply.sh again")
+    return result
+
+
+def _gh_found_nothing(result: subprocess.CompletedProcess) -> bool:
+    return GH_NOT_FOUND in result.stderr.decode(errors="replace")
+
+
+def _gh_reason(result: subprocess.CompletedProcess) -> str:
+    lines = [line.strip() for line in result.stderr.decode(errors="replace").splitlines() if line.strip()]
+    return lines[0] if lines else f"gh exited with {result.returncode}"
+
+
+def write_atomically(path: Path, data: bytes) -> None:
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(data)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+def decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
+    try:
+        return _decode_gif(data)
+    except (IndexError, struct.error) as error:
+        raise ShaderError("truncated GIF file") from error
+
+
+def _decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
+    if data[:6] not in GIF_SIGNATURES:
+        raise ShaderError("not a GIF file")
+    width, height, flags = struct.unpack_from("<HHB", data, 6)
+    if width != height or width % 8 or not 0 < width <= MAX_SIDE:
+        raise ShaderError(f"unsupported sprite size {width}x{height}")
+    position = 13
+    global_table = None
+    if flags & GIF_COLOR_TABLE_FLAG:
+        size = _color_table_bytes(flags)
+        global_table = data[position:position + size]
+        position += size
+
+    canvas: list[Pixel] = [None] * (width * width)
+    frames = []
+    transparent = None
+    disposal = 0
+    while True:
+        block = data[position]
+        position += 1
+        if block == GIF_TRAILER:
+            break
+        if block == GIF_EXTENSION:
+            label = data[position]
+            body, position = _sub_blocks(data, position + 1)
+            if label == GIF_GRAPHIC_CONTROL:
+                disposal = (body[0] >> 2) & 0x07
+                transparent = body[3] if body[0] & GIF_TRANSPARENCY_FLAG else None
+            continue
+        if block != GIF_IMAGE:
+            raise ShaderError("corrupt GIF file")
+        if len(frames) == MAX_FRAMES:
+            raise ShaderError(f"more than {MAX_FRAMES} frames")
+
+        left, top, frame_width, frame_height, frame_flags = struct.unpack_from("<HHHHB", data, position)
+        position += 9
+        if frame_flags & GIF_INTERLACE_FLAG:
+            raise ShaderError("interlaced GIF frames are not supported")
+        if left + frame_width > width or top + frame_height > width:
+            raise ShaderError("GIF frame outside the canvas")
+        table = global_table
+        if frame_flags & GIF_COLOR_TABLE_FLAG:
+            size = _color_table_bytes(frame_flags)
+            table = data[position:position + size]
+            position += size
+        if table is None:
+            raise ShaderError("GIF frame without a color table")
+        min_code_size = data[position]
+        compressed, position = _sub_blocks(data, position + 1)
+        indexes = _lzw_decode(min_code_size, compressed, frame_width * frame_height)
+        if len(indexes) < frame_width * frame_height:
+            raise ShaderError("truncated GIF image data")
+
+        before = list(canvas) if disposal == GIF_DISPOSE_TO_PREVIOUS else None
+        for row in range(frame_height):
+            for column in range(frame_width):
+                index = indexes[row * frame_width + column]
+                if index != transparent:
+                    canvas[(top + row) * width + left + column] = _color(table, index)
+        frames.append(tuple(canvas))
+        if disposal == GIF_DISPOSE_TO_BACKGROUND:
+            for row in range(top, top + frame_height):
+                start = row * width + left
+                canvas[start:start + frame_width] = [None] * frame_width
+        elif before is not None:
+            canvas = before
+        transparent = None
+        disposal = 0
+
+    if not frames:
+        raise ShaderError("GIF file without frames")
+    return width, frames
+
+
+def _color_table_bytes(flags: int) -> int:
+    colors = 2 << (flags & 0x07)
+    return 3 * colors
+
+
+def _sub_blocks(data: bytes, position: int) -> tuple[bytes, int]:
+    chunks = bytearray()
+    while True:
+        size = data[position]
+        position += 1
+        if size == 0:
+            return bytes(chunks), position
+        chunks += data[position:position + size]
+        position += size
+
+
+def _color(table: bytes, index: int) -> tuple[int, int, int]:
+    start = index * 3
+    if start + 3 > len(table):
+        raise ShaderError("GIF pixel outside its color table")
+    return table[start], table[start + 1], table[start + 2]
+
+
+def _lzw_decode(min_code_size: int, data: bytes, pixel_count: int) -> bytes:
+    if not 2 <= min_code_size <= 8:
+        raise ShaderError("corrupt GIF image data")
+    clear = 1 << min_code_size
+    table = [bytes([value]) for value in range(clear)] + [b"", b""]
+    code_size = min_code_size + 1
+    previous = None
+    out = bytearray()
+    bits = 0
+    bit_count = 0
+    for byte in data:
+        bits |= byte << bit_count
+        bit_count += 8
+        while bit_count >= code_size:
+            code = bits & ((1 << code_size) - 1)
+            bits >>= code_size
+            bit_count -= code_size
+            if code == clear:
+                del table[clear + 2:]
+                code_size = min_code_size + 1
+                previous = None
+                continue
+            if code == clear + 1:
+                return bytes(out)
+            if code < len(table):
+                entry = table[code]
+            elif code == len(table) and previous is not None:
+                entry = previous + previous[:1]
+            else:
+                raise ShaderError("corrupt GIF image data")
+            if previous is not None:
+                table.append(previous + entry[:1])
+                if len(table) == 1 << code_size and code_size < 12:
+                    code_size += 1
+            out += entry
+            if len(out) >= pixel_count:
+                return bytes(out[:pixel_count])
+            previous = entry
+    return bytes(out)
+
+
+@dataclass(frozen=True)
+class Species:
+    side: int
+    walk: tuple[tuple[int, ...], ...]
+    idle: tuple[tuple[int, ...], ...]
+    palette: tuple[Color, ...]
+
+
+def build_species(name: str, walk_gif: bytes, idle_gif: bytes) -> Species:
+    colors: dict[Color, int] = {}
+    sides = []
+    animations = []
+    for kind, data in (("walk", walk_gif), ("idle", idle_gif)):
+        try:
+            side, frames = decode_gif(data)
+        except ShaderError as error:
+            raise ShaderError(f"{name}: {kind} sprite: {error}") from error
+        sides.append(side)
+        animations.append(tuple(
+            tuple(0 if pixel is None else colors.setdefault(pixel, len(colors) + 1) for pixel in frame)
+            for frame in frames
+        ))
+    if sides[0] != sides[1]:
+        raise ShaderError(f"{name}: the walk sprite is {sides[0]} pixels wide and the idle sprite is {sides[1]}")
+    if len(colors) > MAX_COLORS:
+        raise ShaderError(f"{name}: {len(colors)} colors, a sprite can have {MAX_COLORS}")
+    return Species(sides[0], animations[0], animations[1], tuple(colors))
+
+
+def pack_frames(frames: Iterable[Sequence[int]]) -> list[int]:
+    words = []
+    for frame in frames:
+        for start in range(0, len(frame), 8):
+            word = 0
+            for offset, value in enumerate(frame[start:start + 8]):
+                word |= value << (4 * offset)
+            words.append(word)
+    return words
+
+
+SHADER_TEMPLATE = """// Generated by ghostty/{theme}_shader.py from ghostty/{theme}.toml. Do not edit.
+const int SPECIES = {species};
+const int SPRITES = {sprites};
+const int WALKERS = {walkers};
+const float SCALE = {scale};
+const float OPACITY = {opacity};
+const float SPEED = {speed};
+const float SEGMENT = {segment};
+const float MIN_TEXT_CONTRAST = {contrast};
+const bool LINEAR = {linear};
+const bool Y_DOWN = {y_down};
+
+const float FRAMES_PER_SECOND = 8.0;
+const float FLY_SPEED_FACTOR = 1.5;
+const float HOVER_AMPLITUDE = 2.0;
+const float HOVER_RATE = 2.4;
+const float HOVER_PHASE = 1.7;
+const float SHORTEST_SEGMENT_FACTOR = 0.75;
+const float SEGMENT_FACTOR_SPREAD = 0.5;
+const float LONGEST_WALK_SHARE = 0.9;
+const float BACKGROUND_MATCH = 0.02;
+const float BACKGROUND_MISMATCH = 0.08;
+
+const int SPECIES_OF[SPRITES] = int[SPRITES]({species_of});
+const int SIDE[SPECIES] = int[SPECIES]({sides});
+const int FIRST_WORD[SPECIES] = int[SPECIES]({first_words});
+const int WALK_FRAMES[SPECIES] = int[SPECIES]({walk_frames});
+const int IDLE_FRAMES[SPECIES] = int[SPECIES]({idle_frames});
+
+const vec3 PAL[SPECIES * 16] = vec3[SPECIES * 16](
+{palette}
+);
+
+const uint PIX[{words}] = uint[{words}](
+{pixels}
+);
+
+uint pcgHash(uint value) {{
+    uint state = value * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}}
+
+float random(uint seed) {{
+    return float(pcgHash(seed) >> 8u) * (1.0 / 16777216.0);
+}}
+
+vec2 waypoint(uint sprite, uint leg, vec2 range) {{
+    uint seed = sprite * 0x9E3779B9u + leg * 0x85EBCA6Bu + 0x27D4EB2Fu;
+    return vec2(random(seed), random(seed ^ 0xC2B2AE35u)) * range;
+}}
+
+uint paletteIndex(int species, int frame, int x, int y) {{
+    int side = SIDE[species];
+    int pixel = (frame * side + y) * side + x;
+    return (PIX[FIRST_WORD[species] + (pixel >> 3)] >> uint((pixel & 7) * 4)) & 15u;
+}}
+
+vec3 toLinear(vec3 color) {{
+    color = max(color, vec3(0.0));
+    return mix(color / 12.92, pow((color + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), color));
+}}
+
+vec3 toEncoded(vec3 color) {{
+    color = max(color, vec3(0.0));
+    return mix(color * 12.92, 1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), color));
+}}
+
+float luminance(vec3 linearColor) {{
+    return dot(linearColor, vec3(0.2126, 0.7152, 0.0722));
+}}
+
+// Darken a color behind text, and keep its hue, until the default text has a
+// contrast of MIN_TEXT_CONTRAST against it. In a light theme the text is
+// darker than the background, and the color stays as it is.
+vec3 keepTextReadable(vec3 linearColor) {{
+    float text = luminance(toLinear(iForegroundColor));
+    if (text <= luminance(toLinear(iBackgroundColor))) return linearColor;
+    float brightest = max((text + 0.05) / MIN_TEXT_CONTRAST - 0.05, 0.0);
+    float backdrop = luminance(linearColor);
+    return backdrop > brightest ? linearColor * (brightest / backdrop) : linearColor;
+}}
+
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
+    vec4 terminal = texture(iChannel0, fragCoord / iResolution.xy);
+    fragColor = terminal;
+
+    vec3 shown = LINEAR ? toEncoded(terminal.rgb) : terminal.rgb;
+    float distanceFromBackground = distance(shown, iBackgroundColor);
+    float onBackground = 1.0 - smoothstep(BACKGROUND_MATCH, BACKGROUND_MISMATCH, distanceFromBackground);
+    if (onBackground <= 0.0) return;
+
+    for (int sprite = 0; sprite < SPRITES; sprite++) {{
+        uint id = uint(sprite);
+        bool flies = sprite >= WALKERS;
+        int species = SPECIES_OF[sprite];
+        int side = SIDE[species];
+        vec2 range = max(iResolution.xy - vec2(float(side) * SCALE), vec2(1.0));
+
+        float segment = SEGMENT * (SHORTEST_SEGMENT_FACTOR + SEGMENT_FACTOR_SPREAD * random(id * 31u + 7u));
+        float legs = iTime / segment + random(id * 17u + 3u);
+        float leg = floor(legs);
+        float progress = legs - leg;
+        vec2 from = waypoint(id, uint(leg), range);
+        vec2 to = waypoint(id, uint(leg) + 1u, range);
+        float speed = SPEED * SCALE * (flies ? FLY_SPEED_FACTOR : 1.0);
+        float walkShare = min(distance(from, to) / (speed * segment), LONGEST_WALK_SHARE);
+        vec2 position = mix(from, to, clamp(progress / max(walkShare, 0.0001), 0.0, 1.0));
+        if (flies) position.y += sin(iTime * HOVER_RATE + float(sprite) * HOVER_PHASE) * HOVER_AMPLITUDE * SCALE;
+
+        vec2 local = (fragCoord - floor(position)) / SCALE;
+        if (local.x < 0.0 || local.y < 0.0 || local.x >= float(side) || local.y >= float(side)) continue;
+
+        bool walks = progress < walkShare;
+        int firstFrame = walks ? 0 : WALK_FRAMES[species];
+        int frameCount = walks ? WALK_FRAMES[species] : IDLE_FRAMES[species];
+        int frame = firstFrame + int(floor(iTime * FRAMES_PER_SECOND)) % frameCount;
+        int x = int(local.x);
+        int y = Y_DOWN ? int(local.y) : side - 1 - int(local.y);
+        if (walks && to.x < from.x) x = side - 1 - x;
+        uint index = paletteIndex(species, frame, x, y);
+        if (index == 0u) continue;
+
+        vec3 blended = keepTextReadable(toLinear(mix(shown, PAL[species * 16 + int(index)], OPACITY * onBackground)));
+        fragColor.rgb = LINEAR ? blended : toEncoded(blended);
+    }}
+}}
+"""
+
+
+def render_shader(
+    generation: Generation, species: Mapping[str, Species], config: Config, platform: Platform, theme: Theme
+) -> str:
+    sprites = generation.walk + generation.fly
+    names = list(dict.fromkeys(sprites))
+    first_words = []
+    palette = []
+    words: list[int] = []
+    first_word_of: dict[tuple[int, ...], int] = {}
+    for name in names:
+        entry = species[name]
+        packed = tuple(pack_frames(entry.walk + entry.idle))
+        if packed not in first_word_of:
+            first_word_of[packed] = len(words)
+            words.extend(packed)
+        first_words.append(first_word_of[packed])
+        unused = [(0, 0, 0)] * (MAX_COLORS - len(entry.palette))
+        for color in ((0, 0, 0), *entry.palette, *unused):
+            palette.append("    vec3({:.4f}, {:.4f}, {:.4f})".format(*(part / 255 for part in color)))
+    rows = [", ".join(f"0x{word:08X}u" for word in words[start:start + 8]) for start in range(0, len(words), 8)]
+    return SHADER_TEMPLATE.format(
+        theme=theme.name,
+        species=len(names),
+        sprites=len(sprites),
+        walkers=len(generation.walk),
+        scale=repr(config.scale),
+        opacity=repr(config.opacity),
+        speed=repr(config.speed),
+        segment=repr(config.segment),
+        contrast=repr(config.contrast),
+        linear=str(platform.linear).lower(),
+        y_down=str(platform.y_down).lower(),
+        species_of=_glsl_list(names.index(name) for name in sprites),
+        sides=_glsl_list(species[name].side for name in names),
+        first_words=_glsl_list(first_words),
+        walk_frames=_glsl_list(len(species[name].walk) for name in names),
+        idle_frames=_glsl_list(len(species[name].idle) for name in names),
+        palette=",\n".join(palette),
+        words=len(words),
+        pixels=",\n".join(f"    {row}" for row in rows),
+    )
+
+
+def _glsl_list(values: Iterable[int]) -> str:
+    return ", ".join(str(value) for value in values)
+
+
+def write_shaders(shaders: Mapping[str, str], out_dir: Path, theme: Theme) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    files = {f"{theme.name}-{name}.glsl": shader for name, shader in shaders.items()}
+    for file_name, shader in files.items():
+        write_atomically(out_dir / file_name, shader.encode())
+    for path in out_dir.glob(f"{theme.name}-*.glsl"):
+        if path.name not in files:
+            path.unlink()
+    link = out_dir / f"{theme.name}.glsl"
+    if not link.exists():
+        link.unlink(missing_ok=True)
+        link.symlink_to(next(iter(files)))
+
+
+def default_cache_dir(theme: Theme, commit: str) -> Path:
+    cache_home = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(cache_home) / "dotfiles" / f"{theme.name}-sprites" / commit
+
+
+def main(
+    argv: Sequence[str] | None,
+    theme: Theme,
+    *,
+    download: Callable[[str], bytes | None] | None = None,
+    shown_config: Callable[[], str | None] = read_ghostty_config,
+) -> int:
+    parser = argparse.ArgumentParser(description=f"Generate the {theme.label} background shaders of Ghostty.")
+    parser.add_argument("--config", type=Path, default=Path(__file__).with_name(f"{theme.name}.toml"))
+    parser.add_argument("--out-dir", type=Path, default=Path.home() / ".config" / "ghostty" / "shaders")
+    parser.add_argument("--cache-dir", type=Path)
+    arguments = parser.parse_args(argv)
+    try:
+        config = load_config(arguments.config, theme)
+        source = resolve_source(theme, config)
+        fetch = download or source.download
+        cache_dir = arguments.cache_dir or default_cache_dir(theme, source.commit)
+        platform = detect_platform(sys.platform, shown_config())
+        names = list(dict.fromkeys(
+            name for generation in config.generations for name in generation.walk + generation.fly
+        ))
+        with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
+            sprites = list(pool.map(lambda name: fetch_sprites(name, cache_dir, fetch, source), names))
+        species = {name: build_species(name, *gifs) for name, gifs in zip(names, sprites)}
+        shaders = {
+            generation.name: render_shader(generation, species, config, platform, theme)
+            for generation in config.generations
+        }
+        write_shaders(shaders, arguments.out_dir, theme)
+    except SourceUnavailable as error:
+        print(
+            f"Skipped the {theme.label} shaders: {error}. "
+            f"If {config.repository} is not your repository, you cannot read it: "
+            f"to use your own sprites, set repository and commit in {arguments.config}"
+        )
+        return SKIPPED
+    except (ShaderError, OSError) as error:
+        print(f"{theme.name}_shader: {error}", file=sys.stderr)
+        return 1
+    print(f"Wrote {len(shaders)} {theme.label} shaders to {arguments.out_dir}")
+    return 0

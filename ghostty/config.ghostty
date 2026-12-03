@@ -25,12 +25,15 @@ shell-integration-features = no-cursor,sudo,ssh-env
 window-inherit-working-directory = false
 tab-inherit-working-directory = false
 
-# Pokémon walk and fly behind the text. ghostty/apply.sh generates the shaders
-# from ghostty/pokemon.toml, and zsh/.zshrc points pokemon.glsl at another
-# generation for each new window, tab, and split. `?` skips the file while it
-# does not exist. The path starts at ~ because Ghostty resolves a relative
-# path into this repo
-custom-shader = ?~/.config/ghostty/shaders/pokemon.glsl
+# Sprites walk and fly behind the text: Pokémon, or Miffy and her friends.
+# ghostty/apply.sh generates the shaders of both from ghostty/pokemon.toml and
+# ghostty/miffy.toml, and zsh/.zshrc points pokemon.glsl and miffy.glsl at
+# another shader of theirs for each new window, tab, and split. sprites.glsl
+# points at one of the two: apply.sh points it at Pokémon the first time,
+# `sprites <theme>` in zsh/.zshrc at another theme, and `sprites none` turns
+# the background off. `?` skips the file while it does not exist. The path
+# starts at ~ because Ghostty resolves a relative path into this repo
+custom-shader = ?~/.config/ghostty/shaders/sprites.glsl
 
 # The font size of each OS. ghostty/apply.sh links only the file of this OS,
 # and Ghostty skips the other: `?` makes a file optional

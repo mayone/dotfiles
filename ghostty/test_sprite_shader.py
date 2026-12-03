@@ -1,0 +1,1568 @@
+import contextlib
+import http.server
+import io
+import os
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
+import threading
+import tracemalloc
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import sprite_shader
+from sprite_shader import ShaderError
+
+RED = (255, 0, 0)
+GREEN = (0, 255, 0)
+BLUE = (0, 0, 255)
+WHITE = (255, 255, 255)
+
+COMMIT = "bc761cd4582d5d22072c42bd00f9f18900d464aa"
+SOURCE = f"https://raw.githubusercontent.com/jakobhoeg/vscode-pokemon/{COMMIT}/media"
+POKEMON_SOURCE = sprite_shader.Source(
+    commit=COMMIT,
+    urls=tuple(
+        f"{SOURCE}/{folder}/{{name}}/default_{{kind}}_8fps.gif" for folder in ("gen1", "gen2", "gen3", "gen4", "gen5")
+    ),
+    page=f"https://github.com/jakobhoeg/vscode-pokemon/tree/{COMMIT}/media",
+    download=sprite_shader.download,
+)
+THEME = sprite_shader.Theme("pokemon", "Pokémon", "Pokémon", "Pokémon", "generation", POKEMON_SOURCE)
+OTHER = sprite_shader.Theme("miffy", "Miffy", "character", "characters", "group", POKEMON_SOURCE)
+GITHUB = sprite_shader.Theme("miffy", "Miffy", "character", "characters", "group", None)
+SHA = "a" * 40
+
+
+def lzw_encode(min_code_size, indexes, reset_every=None):
+    clear = 1 << min_code_size
+    table = {bytes([value]): value for value in range(clear)}
+    next_code = clear + 2
+    code_size = min_code_size + 1
+    out = bytearray()
+    bits = 0
+    bit_count = 0
+
+    def emit(code):
+        nonlocal bits, bit_count
+        bits |= code << bit_count
+        bit_count += code_size
+        while bit_count >= 8:
+            out.append(bits & 0xFF)
+            bits >>= 8
+            bit_count -= 8
+
+    emit(clear)
+    current = b""
+    for position, index in enumerate(indexes):
+        if reset_every and position and position % reset_every == 0:
+            emit(table[current])
+            emit(clear)
+            table = {bytes([value]): value for value in range(clear)}
+            next_code = clear + 2
+            code_size = min_code_size + 1
+            current = b""
+        candidate = current + bytes([index])
+        if candidate in table:
+            current = candidate
+            continue
+        emit(table[current])
+        if next_code < 4096:
+            table[candidate] = next_code
+            next_code += 1
+            if next_code > (1 << code_size) and code_size < 12:
+                code_size += 1
+        current = bytes([index])
+    if current:
+        emit(table[current])
+    emit(clear + 1)
+    if bit_count:
+        out.append(bits & 0xFF)
+    return bytes(out)
+
+
+def lzw_growing_run(min_code_size):
+    clear = 1 << min_code_size
+    codes = [(clear, min_code_size + 1), (0, min_code_size + 1)]
+    table_length = clear + 2
+    code_size = min_code_size + 1
+    while table_length < 4096:
+        codes.append((table_length, code_size))
+        table_length += 1
+        if table_length == 1 << code_size and code_size < 12:
+            code_size += 1
+    out = bytearray()
+    bits = 0
+    bit_count = 0
+    for code, size in codes:
+        bits |= code << bit_count
+        bit_count += size
+        while bit_count >= 8:
+            out.append(bits & 0xFF)
+            bits >>= 8
+            bit_count -= 8
+    out.append(bits & 0xFF)
+    return bytes(out)
+
+
+def sub_blocks(data):
+    out = bytearray()
+    for start in range(0, len(data), 255):
+        chunk = data[start:start + 255]
+        out += bytes([len(chunk)]) + chunk
+    return bytes(out) + b"\x00"
+
+
+def color_table(palette):
+    bits = max(1, (len(palette) - 1).bit_length())
+    table = b"".join(bytes(color) for color in palette)
+    return bits, table + bytes(3 * ((1 << bits) - len(palette)))
+
+
+def make_gif(side, frames, palette, *, height=None, version=b"GIF89a"):
+    bits, table = color_table(palette) if palette else (1, b"")
+    out = bytearray(version)
+    out += struct.pack("<HHBBB", side, side if height is None else height, (0x80 | (bits - 1)) if palette else 0, 0, 0)
+    out += table
+    for frame in frames:
+        transparent = frame.get("transparent")
+        packed = (frame.get("disposal", 0) << 2) | (transparent is not None)
+        if version == b"GIF89a":
+            out += b"\x21\xF9\x04" + struct.pack("<BHB", packed, 12, transparent or 0) + b"\x00"
+        flags = 0x40 if frame.get("interlaced") else 0
+        local_table = b""
+        code_bits = bits
+        if "palette" in frame:
+            code_bits, local_table = color_table(frame["palette"])
+            flags |= 0x80 | (code_bits - 1)
+        out += b"\x2C" + struct.pack(
+            "<HHHHB",
+            frame.get("left", 0),
+            frame.get("top", 0),
+            frame.get("width", side),
+            frame.get("height", side),
+            flags,
+        )
+        out += local_table
+        min_code_size = max(2, code_bits)
+        data = frame.get("data") or lzw_encode(min_code_size, frame["pixels"], frame.get("reset_every"))
+        out += bytes([min_code_size]) + sub_blocks(data)
+    out += b"\x3B"
+    return bytes(out)
+
+
+def filled(side, index):
+    return [index] * (side * side)
+
+
+def varied(side, colors):
+    state = 12345
+    pixels = []
+    for _ in range(side * side):
+        state = (state * 1103515245 + 12345) % (1 << 31)
+        pixels.append((state >> 16) % colors)
+    return pixels
+
+
+class DecodeGifTest(unittest.TestCase):
+    # Equivalence Class: one full-canvas frame without transparency — every pixel is its palette color
+    def test_single_frame_maps_each_index_to_its_palette_color(self):
+        pixels = filled(8, 0)
+        pixels[0] = 1
+        pixels[63] = 2
+
+        side, frames = sprite_shader.decode_gif(make_gif(8, [{"pixels": pixels}], [RED, GREEN, BLUE]))
+
+        self.assertEqual(side, 8)
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0][0], GREEN)
+        self.assertEqual(frames[0][1], RED)
+        self.assertEqual(frames[0][63], BLUE)
+
+    # Equivalence Class: a frame with a transparent index on an empty canvas — those pixels are None
+    def test_transparent_index_leaves_the_pixel_empty(self):
+        pixels = filled(8, 0)
+        pixels[9] = 1
+
+        _, frames = sprite_shader.decode_gif(
+            make_gif(8, [{"pixels": pixels, "transparent": 0}], [RED, GREEN])
+        )
+
+        self.assertIsNone(frames[0][0])
+        self.assertEqual(frames[0][9], GREEN)
+
+    # Equivalence Class: a sub-rectangle frame after a frame that stays — it draws over the earlier canvas
+    def test_sub_rectangle_frame_draws_over_the_previous_frame(self):
+        gif = make_gif(
+            8,
+            [
+                {"pixels": filled(8, 0), "disposal": 1},
+                {"pixels": [2] * 4, "left": 3, "top": 4, "width": 2, "height": 2},
+            ],
+            [RED, GREEN, BLUE],
+        )
+
+        _, frames = sprite_shader.decode_gif(gif)
+
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[1][0], RED)
+        self.assertEqual(frames[1][4 * 8 + 3], BLUE)
+        self.assertEqual(frames[1][5 * 8 + 4], BLUE)
+        self.assertEqual(frames[1][6 * 8 + 3], RED)
+        self.assertEqual(frames[0][4 * 8 + 3], RED)
+
+    # Equivalence Class: a transparent pixel in a later frame — the earlier pixel shows through
+    def test_transparent_pixel_keeps_the_previous_frame(self):
+        second = filled(8, 0)
+        second[5] = 2
+        gif = make_gif(
+            8,
+            [{"pixels": filled(8, 1), "disposal": 1}, {"pixels": second, "transparent": 0}],
+            [RED, GREEN, BLUE],
+        )
+
+        _, frames = sprite_shader.decode_gif(gif)
+
+        self.assertEqual(frames[1][0], GREEN)
+        self.assertEqual(frames[1][5], BLUE)
+
+    # Equivalence Class: a frame disposed to the background — its rectangle is empty in the next frame
+    def test_disposal_to_background_clears_the_frame_rectangle(self):
+        gif = make_gif(
+            8,
+            [
+                {"pixels": filled(8, 0), "disposal": 1},
+                {"pixels": [1] * 16, "width": 4, "height": 4, "disposal": 2},
+                {"pixels": [2] * 4, "left": 6, "top": 6, "width": 2, "height": 2},
+            ],
+            [RED, GREEN, BLUE],
+        )
+
+        _, frames = sprite_shader.decode_gif(gif)
+
+        self.assertEqual(frames[1][0], GREEN)
+        self.assertIsNone(frames[2][0])
+        self.assertIsNone(frames[2][3 * 8 + 3])
+        self.assertEqual(frames[2][4], RED)
+        self.assertEqual(frames[2][4 * 8], RED)
+        self.assertEqual(frames[2][6 * 8 + 6], BLUE)
+
+    # Equivalence Class: a frame disposed to the previous canvas — the canvas before it comes back
+    def test_disposal_to_previous_restores_the_earlier_canvas(self):
+        gif = make_gif(
+            8,
+            [
+                {"pixels": filled(8, 0), "disposal": 1},
+                {"pixels": [1] * 16, "width": 4, "height": 4, "disposal": 3},
+                {"pixels": [2] * 4, "left": 6, "top": 6, "width": 2, "height": 2},
+            ],
+            [RED, GREEN, BLUE],
+        )
+
+        _, frames = sprite_shader.decode_gif(gif)
+
+        self.assertEqual(frames[1][0], GREEN)
+        self.assertEqual(frames[2][0], RED)
+        self.assertEqual(frames[2][6 * 8 + 6], BLUE)
+
+    # Equivalence Class: a frame with a local color table — the local colors replace the global ones
+    def test_local_color_table_overrides_the_global_one(self):
+        gif = make_gif(8, [{"pixels": filled(8, 1), "palette": [BLUE, WHITE]}], [RED, GREEN])
+
+        _, frames = sprite_shader.decode_gif(gif)
+
+        self.assertEqual(frames[0][0], WHITE)
+
+    # Equivalence Class: image data whose codes grow past the first code size — every pixel still decodes
+    def test_varied_pixels_decode_after_the_code_size_grows(self):
+        palette = [(value * 16, 255 - value * 16, value) for value in range(16)]
+        pixels = varied(64, 16)
+
+        side, frames = sprite_shader.decode_gif(make_gif(64, [{"pixels": pixels}], palette))
+
+        self.assertEqual(side, 64)
+        self.assertEqual(frames[0], tuple(palette[index] for index in pixels))
+
+    # Equivalence Class: image data with more strings than the code table holds — later pixels still decode
+    def test_varied_pixels_decode_after_the_code_table_is_full(self):
+        palette = [(value, value * 2, 255 - value) for value in range(64)]
+        pixels = varied(96, 64)
+
+        _, frames = sprite_shader.decode_gif(make_gif(96, [{"pixels": pixels}], palette))
+
+        self.assertEqual(frames[0], tuple(palette[index] for index in pixels))
+
+    # Equivalence Class: image data that clears its code table in the middle — the pixels after the clear decode
+    def test_pixels_decode_after_a_clear_code(self):
+        palette = [(value * 16, 255 - value * 16, value) for value in range(16)]
+        pixels = varied(64, 16)
+
+        _, frames = sprite_shader.decode_gif(make_gif(64, [{"pixels": pixels, "reset_every": 100}], palette))
+
+        self.assertEqual(frames[0], tuple(palette[index] for index in pixels))
+
+    # Equivalence Class: image data that expands to megabytes for a frame of 64 pixels — decoding stops at the frame
+    def test_image_data_beyond_the_frame_is_not_decoded(self):
+        gif = make_gif(8, [{"data": lzw_growing_run(2)}], [RED, GREEN])
+
+        tracemalloc.start()
+        try:
+            _, frames = sprite_shader.decode_gif(gif)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+        self.assertEqual(frames[0], (RED,) * 64)
+        self.assertLess(peak, 1 << 20)
+
+    # Equivalence Class: 64 frames — decodes
+    def test_frame_count_at_the_limit_decodes(self):
+        _, frames = sprite_shader.decode_gif(make_gif(8, [{"pixels": filled(8, 1)}] * 64, [RED, GREEN]))
+
+        self.assertEqual(len(frames), 64)
+
+    # Equivalence Class: 65 frames — ShaderError
+    def test_frame_count_above_the_limit_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "frames"):
+            sprite_shader.decode_gif(make_gif(8, [{"pixels": filled(8, 1)}] * 65, [RED, GREEN]))
+
+    # Equivalence Class: a GIF87a file whose only color table belongs to the frame — decodes
+    def test_gif87a_with_only_a_local_color_table_decodes(self):
+        gif = make_gif(8, [{"pixels": filled(8, 1), "palette": [BLUE, WHITE]}], None, version=b"GIF87a")
+
+        _, frames = sprite_shader.decode_gif(gif)
+
+        self.assertEqual(frames[0], (WHITE,) * 64)
+
+    # Equivalence Class: a frame without any color table — ShaderError
+    def test_frame_without_a_color_table_is_rejected(self):
+        with self.assertRaises(ShaderError):
+            sprite_shader.decode_gif(make_gif(8, [{"pixels": filled(8, 1)}], None, version=b"GIF87a"))
+
+    # Equivalence Class: one index repeated across the frame — codes that refer to themselves decode
+    def test_repeated_pixels_decode(self):
+        _, frames = sprite_shader.decode_gif(make_gif(8, [{"pixels": filled(8, 1)}], [RED, GREEN]))
+
+        self.assertEqual(frames[0], (GREEN,) * 64)
+
+    # Equivalence Class: bytes that are not a GIF — ShaderError
+    def test_other_file_formats_are_rejected(self):
+        with self.assertRaises(ShaderError):
+            sprite_shader.decode_gif(b"\x89PNG\r\n\x1a\n" + bytes(64))
+
+    # Equivalence Class: a canvas that is not square — ShaderError that names the size
+    def test_non_square_canvas_is_rejected(self):
+        gif = make_gif(8, [{"pixels": [0] * 128, "height": 16}], [RED, GREEN], height=16)
+
+        with self.assertRaisesRegex(ShaderError, "8x16"):
+            sprite_shader.decode_gif(gif)
+
+    # Equivalence Class: a side that is not a multiple of 8 — ShaderError that names the size
+    def test_side_that_does_not_fill_whole_words_is_rejected(self):
+        gif = make_gif(12, [{"pixels": filled(12, 0)}], [RED, GREEN])
+
+        with self.assertRaisesRegex(ShaderError, "12x12"):
+            sprite_shader.decode_gif(gif)
+
+    # Equivalence Class: a side above 96 pixels — ShaderError that names the size
+    def test_side_above_the_limit_is_rejected(self):
+        gif = make_gif(104, [{"pixels": filled(104, 0)}], [RED, GREEN])
+
+        with self.assertRaisesRegex(ShaderError, "104x104"):
+            sprite_shader.decode_gif(gif)
+
+    # Equivalence Class: a side of exactly 96 pixels — decodes
+    def test_side_at_the_limit_decodes(self):
+        side, frames = sprite_shader.decode_gif(make_gif(96, [{"pixels": filled(96, 1)}], [RED, GREEN]))
+
+        self.assertEqual(side, 96)
+        self.assertEqual(frames[0][96 * 96 - 1], GREEN)
+
+    # Equivalence Class: an interlaced frame — ShaderError
+    def test_interlaced_frame_is_rejected(self):
+        gif = make_gif(8, [{"pixels": filled(8, 0), "interlaced": True}], [RED, GREEN])
+
+        with self.assertRaisesRegex(ShaderError, "interlaced"):
+            sprite_shader.decode_gif(gif)
+
+    # Equivalence Class: a file cut off in the middle — ShaderError
+    def test_truncated_file_is_rejected(self):
+        gif = make_gif(8, [{"pixels": filled(8, 1)}], [RED, GREEN])
+
+        for length in (5, 12, 20, len(gif) - 6):
+            with self.subTest(length=length), self.assertRaises(ShaderError):
+                sprite_shader.decode_gif(gif[:length])
+
+    # Equivalence Class: a GIF without any frame — ShaderError
+    def test_file_without_frames_is_rejected(self):
+        with self.assertRaises(ShaderError):
+            sprite_shader.decode_gif(make_gif(8, [], [RED, GREEN]))
+
+    # Equivalence Class: a frame that reaches outside the canvas — ShaderError
+    def test_frame_outside_the_canvas_is_rejected(self):
+        gif = make_gif(8, [{"pixels": [1] * 16, "left": 6, "top": 6, "width": 4, "height": 4}], [RED, GREEN])
+
+        with self.assertRaises(ShaderError):
+            sprite_shader.decode_gif(gif)
+
+    # Equivalence Class: a pixel index beyond the color table — ShaderError
+    def test_index_beyond_the_color_table_is_rejected(self):
+        gif = bytearray(make_gif(8, [{"pixels": filled(8, 3)}], [RED, GREEN, BLUE, WHITE]))
+        gif[10] = 0x80
+        del gif[13 + 6:13 + 12]
+
+        with self.assertRaises(ShaderError):
+            sprite_shader.decode_gif(bytes(gif))
+
+
+def sprite_gif(side, colored, palette):
+    pixels = filled(side, 0)
+    for position, index in colored.items():
+        pixels[position] = index
+    return make_gif(side, [{"pixels": pixels, "transparent": 0}], [WHITE, *palette])
+
+
+class BuildSpeciesTest(unittest.TestCase):
+    # Equivalence Class: walk and idle frames with overlapping colors — one palette, one index for each color
+    def test_walk_and_idle_share_one_palette(self):
+        walk = sprite_gif(8, {0: 1, 1: 2}, [RED, GREEN])
+        idle = sprite_gif(8, {0: 1, 2: 2}, [GREEN, BLUE])
+
+        species = sprite_shader.build_species("pikachu", walk, idle)
+
+        self.assertEqual(species.side, 8)
+        self.assertEqual(species.palette, (RED, GREEN, BLUE))
+        self.assertEqual(species.walk, ((1, 2) + (0,) * 62,))
+        self.assertEqual(species.idle, ((2, 0, 3) + (0,) * 61,))
+
+    # Equivalence Class: a sprite with exactly 15 colors — accepted
+    def test_fifteen_colors_fit(self):
+        palette = [(value, 0, 0) for value in range(1, 16)]
+        walk = sprite_gif(8, {position: position + 1 for position in range(15)}, palette)
+
+        species = sprite_shader.build_species("pikachu", walk, walk)
+
+        self.assertEqual(len(species.palette), 15)
+
+    # Equivalence Class: a sprite with 16 colors across walk and idle — ShaderError that names the sprite
+    def test_sixteen_colors_are_rejected(self):
+        walk = sprite_gif(8, {position: position + 1 for position in range(15)}, [(value, 0, 0) for value in range(1, 16)])
+        idle = sprite_gif(8, {0: 1}, [BLUE])
+
+        with self.assertRaisesRegex(ShaderError, "pikachu.*16 colors"):
+            sprite_shader.build_species("pikachu", walk, idle)
+
+    # Equivalence Class: walk and idle canvases of different sizes — ShaderError that names the sprite
+    def test_walk_and_idle_of_different_sizes_are_rejected(self):
+        walk = sprite_gif(8, {0: 1}, [RED])
+        idle = sprite_gif(16, {0: 1}, [RED])
+
+        with self.assertRaisesRegex(ShaderError, "pikachu"):
+            sprite_shader.build_species("pikachu", walk, idle)
+
+    # Equivalence Class: an animation that does not decode — ShaderError that names the sprite and the animation
+    def test_decode_failure_names_the_sprite_and_the_animation(self):
+        walk = sprite_gif(8, {0: 1}, [RED])
+
+        with self.assertRaisesRegex(ShaderError, "eevee.*idle"):
+            sprite_shader.build_species("eevee", walk, b"not a gif")
+
+
+class PackFramesTest(unittest.TestCase):
+    # Equivalence Class: eight pixels — one word with the first pixel in the lowest four bits
+    def test_eight_pixels_fill_one_word_from_the_low_bits(self):
+        self.assertEqual(sprite_shader.pack_frames([(1, 2, 3, 4, 5, 6, 7, 8)]), [0x87654321])
+
+    # Equivalence Class: several frames — words in frame order, then pixel order
+    def test_frames_follow_each_other(self):
+        first = (1,) + (0,) * 15
+        second = (0,) * 8 + (15,) + (0,) * 7
+
+        self.assertEqual(sprite_shader.pack_frames([first, second]), [0x1, 0x0, 0x0, 0xF])
+
+
+class LoadConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def load(self, text):
+        path = self.directory / "pokemon.toml"
+        path.write_text(text, encoding="utf-8")
+        return sprite_shader.load_config(path, THEME)
+
+    # Equivalence Class: every setting and two generation tables — the values, and the tables in file order
+    def test_settings_and_generations_load_in_file_order(self):
+        config = self.load(
+            'scale = 2\nopacity = 0.5\nspeed = 30\nsegment = 12.5\ncontrast = 4.5\n\n'
+            '[kanto]\nwalk = ["pikachu", "eevee"]\nfly = ["zubat"]\n\n'
+            '[johto]\nwalk = ["pichu"]\n'
+        )
+
+        self.assertEqual(
+            config,
+            sprite_shader.Config(
+                scale=2.0,
+                opacity=0.5,
+                speed=30.0,
+                segment=12.5,
+                contrast=4.5,
+                generations=(
+                    sprite_shader.Generation("kanto", ("pikachu", "eevee"), ("zubat",)),
+                    sprite_shader.Generation("johto", ("pichu",), ()),
+                ),
+            ),
+        )
+
+    # Equivalence Class: no settings — scale 3, opacity 0.6, speed 24, segment 24, contrast 3
+    def test_missing_settings_take_the_defaults(self):
+        config = self.load('[kanto]\nfly = ["zubat"]\n')
+
+        self.assertEqual(
+            (config.scale, config.opacity, config.speed, config.segment, config.contrast),
+            (3.0, 0.6, 24.0, 24.0, 3.0),
+        )
+        self.assertEqual(config.generations, (sprite_shader.Generation("kanto", (), ("zubat",)),))
+
+    # Equivalence Class: names with uppercase letters, digits, and underscores — accepted
+    def test_names_of_the_sprite_source_are_accepted(self):
+        config = self.load('[gen-4_a]\nwalk = ["mimeJr", "nidoran_female", "porygon2"]\n')
+
+        self.assertEqual(config.generations[0].name, "gen-4_a")
+        self.assertEqual(config.generations[0].walk, ("mimeJr", "nidoran_female", "porygon2"))
+
+    # Equivalence Class: opacity of exactly 1 — accepted
+    def test_full_opacity_is_accepted(self):
+        self.assertEqual(self.load('opacity = 1\n[kanto]\nwalk = ["pikachu"]\n').opacity, 1.0)
+
+    # Equivalence Class: contrast of exactly 1, the lowest contrast ratio — accepted
+    def test_contrast_of_one_is_accepted(self):
+        self.assertEqual(self.load('contrast = 1\n[kanto]\nwalk = ["pikachu"]\n').contrast, 1.0)
+
+    # Equivalence Class: an unknown top-level key — ShaderError that names the key
+    def test_unknown_setting_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "scael"):
+            self.load('scael = 2\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: an unknown key in a generation table — ShaderError that names the key
+    def test_unknown_generation_key_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "swim"):
+            self.load('[kanto]\nwalk = ["pikachu"]\nswim = ["magikarp"]\n')
+
+    # Equivalence Class: no generation table — ShaderError
+    def test_config_without_generations_is_rejected(self):
+        with self.assertRaises(ShaderError):
+            self.load("scale = 2\n")
+
+    # Equivalence Class: a generation without any Pokémon — ShaderError that names the generation
+    def test_empty_generation_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "kanto"):
+            self.load("[kanto]\nwalk = []\nfly = []\n")
+
+    # Equivalence Class: a Pokémon name with other characters — ShaderError that names the entry
+    def test_unsafe_pokemon_name_is_rejected(self):
+        for name in ("../etc", "mr mime", ""):
+            with self.subTest(name=name), self.assertRaisesRegex(ShaderError, "walk"):
+                self.load(f'[kanto]\nwalk = ["{name}"]\n')
+
+    # Equivalence Class: a list entry that is not a string, or a value that is not a list — ShaderError
+    def test_malformed_pokemon_list_is_rejected(self):
+        for value in ("[1]", '"pikachu"'):
+            with self.subTest(value=value), self.assertRaisesRegex(ShaderError, "walk"):
+                self.load(f"[kanto]\nwalk = {value}\n")
+
+    # Equivalence Class: a generation name that cannot be part of a file name — ShaderError
+    def test_unsafe_generation_name_is_rejected(self):
+        for name in ("gen 1", "../x", "a.b"):
+            with self.subTest(name=name), self.assertRaises(ShaderError):
+                self.load(f'["{name}"]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: a setting that is zero, negative, or not finite — ShaderError that names the setting
+    def test_setting_that_is_not_positive_is_rejected(self):
+        for value in ("0", "-1", "inf", "nan"):
+            with self.subTest(value=value), self.assertRaisesRegex(ShaderError, "speed"):
+                self.load(f'speed = {value}\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: a setting that is not a number — ShaderError that names the setting
+    def test_setting_of_another_type_is_rejected(self):
+        for value in ("true", '"3"'):
+            with self.subTest(value=value), self.assertRaisesRegex(ShaderError, "scale"):
+                self.load(f'scale = {value}\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: opacity above 1 — ShaderError that names the setting
+    def test_opacity_above_one_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "opacity"):
+            self.load('opacity = 1.5\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: contrast below 1, which no two colors have — ShaderError that names the setting
+    def test_contrast_below_one_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "contrast"):
+            self.load('contrast = 0.5\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: text that is not TOML — ShaderError that names the file
+    def test_invalid_toml_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "pokemon.toml"):
+            self.load("scale = \n")
+
+    # Equivalence Class: a file that does not exist — ShaderError that names the file
+    def test_missing_file_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "missing.toml"):
+            sprite_shader.load_config(self.directory / "missing.toml", THEME)
+
+    # Equivalence Class: a theme with other words — its messages use them, and none says Pokémon or generation
+    def test_messages_use_the_words_of_the_theme(self):
+        cases = {
+            '[home]\nwalk = "miffy"\n': "list of character names",
+            '[home]\nwalk = ["a b"]\n': "a character name has",
+            "[home]\n": "no characters",
+            "scale = 2\n": "no group table",
+            '["a b"]\nwalk = ["miffy"]\n': "group name",
+        }
+        for text, words in cases.items():
+            with self.subTest(text=text):
+                path = self.directory / "miffy.toml"
+                path.write_text(text, encoding="utf-8")
+
+                with self.assertRaisesRegex(ShaderError, words) as caught:
+                    sprite_shader.load_config(path, OTHER)
+
+                self.assertNotIn("Pokémon", str(caught.exception))
+                self.assertNotIn("generation", str(caught.exception))
+
+    def load_for_github(self, text):
+        path = self.directory / "miffy.toml"
+        path.write_text(text, encoding="utf-8")
+        return sprite_shader.load_config(path, GITHUB)
+
+    # Equivalence Class: a theme without a fixed source, with a repository and a full commit — both are in the config
+    def test_repository_and_commit_load(self):
+        config = self.load_for_github(f'repository = "someone/sprites"\ncommit = "{SHA}"\n[home]\nwalk = ["bunny"]\n')
+
+        self.assertEqual(config.repository, "someone/sprites")
+        self.assertEqual(config.commit, SHA)
+
+    # Equivalence Class: a theme without a fixed source, without one of the two source settings — ShaderError that names the missing one
+    def test_missing_source_setting_is_rejected(self):
+        settings = {"repository": 'repository = "someone/sprites"\n', "commit": f'commit = "{SHA}"\n'}
+        for missing in settings:
+            with self.subTest(missing=missing), self.assertRaisesRegex(ShaderError, f"no {missing}: "):
+                present = "".join(line for key, line in settings.items() if key != missing)
+                self.load_for_github(present + '[home]\nwalk = ["bunny"]\n')
+
+    # Equivalence Class: a repository that is not owner/name, or not a string — ShaderError that names the setting
+    def test_malformed_repository_is_rejected(self):
+        for value in ('"sprites"', '"https://github.com/someone/sprites"', '"some one/sprites"', '"a/b/c"', "5"):
+            with self.subTest(value=value), self.assertRaisesRegex(ShaderError, "repository must be"):
+                self.load_for_github(f'repository = {value}\ncommit = "{SHA}"\n[home]\nwalk = ["bunny"]\n')
+
+    # Equivalence Class: a commit that is not 40 lowercase hexadecimal digits, or not a string — ShaderError that names the setting
+    def test_malformed_commit_is_rejected(self):
+        for value in ('"abc123"', f'"{"A" * 40}"', f'"{"g" * 40}"', "40"):
+            with self.subTest(value=value), self.assertRaisesRegex(ShaderError, "commit must be"):
+                self.load_for_github(f'repository = "someone/sprites"\ncommit = {value}\n[home]\nwalk = ["bunny"]\n')
+
+    # Equivalence Class: a theme with a fixed source — the source settings are unknown settings, and its config has none
+    def test_fixed_source_rejects_the_source_settings(self):
+        with self.assertRaisesRegex(ShaderError, "unknown setting 'repository'"):
+            self.load('repository = "someone/sprites"\n[kanto]\nwalk = ["pikachu"]\n')
+
+        config = self.load('[kanto]\nwalk = ["pikachu"]\n')
+        self.assertIsNone(config.repository)
+        self.assertIsNone(config.commit)
+
+
+class DetectPlatformTest(unittest.TestCase):
+    # Equivalence Class: Linux without a Ghostty config dump — linear colors, Y axis up
+    def test_linux_defaults_to_linear_colors_and_y_up(self):
+        self.assertEqual(
+            sprite_shader.detect_platform("linux", None),
+            sprite_shader.Platform(linear=True, y_down=False),
+        )
+
+    # Equivalence Class: macOS without a Ghostty config dump — native colors, Y axis down
+    def test_macos_defaults_to_native_colors_and_y_down(self):
+        self.assertEqual(
+            sprite_shader.detect_platform("darwin", None),
+            sprite_shader.Platform(linear=False, y_down=True),
+        )
+
+    # Equivalence Class: a config dump without alpha-blending — the default of the system
+    def test_dump_without_alpha_blending_keeps_the_system_default(self):
+        dump = "font-size = 12\ntheme = GitHub Dark\n"
+
+        self.assertTrue(sprite_shader.detect_platform("linux", dump).linear)
+        self.assertFalse(sprite_shader.detect_platform("darwin", dump).linear)
+
+    # Equivalence Class: alpha-blending = native on Linux — native colors, Y axis still up
+    def test_native_blending_on_linux_turns_linear_colors_off(self):
+        self.assertEqual(
+            sprite_shader.detect_platform("linux", "font-size = 12\nalpha-blending = native\n"),
+            sprite_shader.Platform(linear=False, y_down=False),
+        )
+
+    # Equivalence Class: a linear alpha-blending value on macOS — linear colors, Y axis still down
+    def test_linear_blending_on_macos_turns_linear_colors_on(self):
+        for value in ("linear", "linear-corrected"):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    sprite_shader.detect_platform("darwin", f"alpha-blending = {value}\n"),
+                    sprite_shader.Platform(linear=True, y_down=True),
+                )
+
+
+class ReadGhosttyConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def executable(self, name, body):
+        path = self.directory / name
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+        return str(path)
+
+    # Equivalence Class: an executable that prints the config for +show-config — the printed text
+    def test_output_of_show_config_is_returned(self):
+        ghostty = self.executable("ghostty", '[ "$1" = +show-config ] && echo "alpha-blending = native"')
+
+        self.assertEqual(sprite_shader.read_ghostty_config([ghostty]), "alpha-blending = native\n")
+
+    # Equivalence Class: an executable that is missing, then one that works — the output of the second
+    def test_missing_executable_falls_through_to_the_next(self):
+        ghostty = self.executable("ghostty", "echo second")
+
+        self.assertEqual(
+            sprite_shader.read_ghostty_config([str(self.directory / "absent"), ghostty]), "second\n"
+        )
+
+    # Equivalence Class: an executable that exits with an error — None
+    def test_failing_executable_gives_none(self):
+        ghostty = self.executable("ghostty", "echo broken; exit 1")
+
+        self.assertIsNone(sprite_shader.read_ghostty_config([ghostty]))
+
+    # Equivalence Class: no executable at all — None
+    def test_no_executable_gives_none(self):
+        self.assertIsNone(sprite_shader.read_ghostty_config([]))
+
+
+def source_url(folder, name, kind):
+    return f"{SOURCE}/{folder}/{name}/default_{kind}_8fps.gif"
+
+
+WALK = sprite_gif(8, {0: 1}, [RED])
+IDLE = sprite_gif(8, {1: 1}, [RED])
+
+
+class FetchSpritesTest(unittest.TestCase):
+    def setUp(self):
+        self.cache = Path(self.enterContext(tempfile.TemporaryDirectory())) / "cache"
+        self.requested = []
+
+    def downloader(self, files):
+        def download(url):
+            self.requested.append(url)
+            return files.get(url)
+
+        return download
+
+    # Equivalence Class: both sprites in the cache — returned without a download
+    def test_cached_sprites_need_no_download(self):
+        self.cache.mkdir()
+        (self.cache / "pikachu_walk.gif").write_bytes(b"walk")
+        (self.cache / "pikachu_idle.gif").write_bytes(b"idle")
+
+        sprites = sprite_shader.fetch_sprites("pikachu", self.cache, self.downloader({}), POKEMON_SOURCE)
+
+        self.assertEqual(sprites, (b"walk", b"idle"))
+        self.assertEqual(self.requested, [])
+
+    # Equivalence Class: a Pokémon in the second source folder — downloaded from that folder and saved in the cache
+    def test_sprites_come_from_the_first_folder_that_has_the_pokemon(self):
+        files = {source_url("gen2", "pichu", "walk"): WALK, source_url("gen2", "pichu", "idle"): IDLE}
+
+        sprites = sprite_shader.fetch_sprites("pichu", self.cache, self.downloader(files), POKEMON_SOURCE)
+
+        self.assertEqual(sprites, (WALK, IDLE))
+        self.assertEqual(
+            self.requested,
+            [source_url("gen1", "pichu", "walk"), source_url("gen2", "pichu", "walk"), source_url("gen2", "pichu", "idle")],
+        )
+        self.assertEqual((self.cache / "pichu_walk.gif").read_bytes(), WALK)
+        self.assertEqual((self.cache / "pichu_idle.gif").read_bytes(), IDLE)
+
+    # Equivalence Class: a cache with only the walk sprite — both sprites come from the source again
+    def test_half_a_cache_is_downloaded_again(self):
+        self.cache.mkdir()
+        (self.cache / "pichu_walk.gif").write_bytes(b"stale")
+        files = {source_url("gen1", "pichu", "walk"): WALK, source_url("gen1", "pichu", "idle"): IDLE}
+
+        sprites = sprite_shader.fetch_sprites("pichu", self.cache, self.downloader(files), POKEMON_SOURCE)
+
+        self.assertEqual(sprites, (WALK, IDLE))
+        self.assertEqual((self.cache / "pichu_walk.gif").read_bytes(), WALK)
+
+    # Equivalence Class: a Pokémon in no source folder — ShaderError that names it, after one try for each folder
+    def test_unknown_pokemon_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "missingno"):
+            sprite_shader.fetch_sprites("missingno", self.cache, self.downloader({}), POKEMON_SOURCE)
+
+        self.assertEqual(
+            self.requested,
+            [source_url(folder, "missingno", "walk") for folder in ("gen1", "gen2", "gen3", "gen4", "gen5")],
+        )
+
+    # Equivalence Class: a walk sprite without its idle sprite — ShaderError that names the Pokémon, nothing cached
+    def test_walk_without_idle_is_rejected(self):
+        files = {source_url("gen1", "pikachu", "walk"): WALK}
+
+        with self.assertRaisesRegex(ShaderError, "pikachu"):
+            sprite_shader.fetch_sprites("pikachu", self.cache, self.downloader(files), POKEMON_SOURCE)
+
+        self.assertFalse((self.cache / "pikachu_walk.gif").exists())
+
+    # Equivalence Class: a download that is cut off or is not a GIF — ShaderError that names the Pokémon, nothing cached
+    def test_download_that_does_not_decode_is_not_cached(self):
+        for damaged in (IDLE[:20], b"<html>404</html>", b""):
+            with self.subTest(damaged=damaged):
+                files = {source_url("gen1", "pikachu", "walk"): WALK, source_url("gen1", "pikachu", "idle"): damaged}
+
+                with self.assertRaisesRegex(ShaderError, "pikachu.*idle"):
+                    sprite_shader.fetch_sprites("pikachu", self.cache, self.downloader(files), POKEMON_SOURCE)
+
+                self.assertFalse((self.cache / "pikachu_walk.gif").exists())
+                self.assertFalse((self.cache / "pikachu_idle.gif").exists())
+
+    # Equivalence Class: a download that fails on the second sprite — the error reaches the caller, nothing cached
+    def test_download_failure_leaves_no_partial_cache(self):
+        def download(url):
+            if "idle" in url:
+                raise ShaderError("offline")
+            return WALK
+
+        with self.assertRaisesRegex(ShaderError, "offline"):
+            sprite_shader.fetch_sprites("pikachu", self.cache, download, POKEMON_SOURCE)
+
+        self.assertFalse((self.cache / "pikachu_walk.gif").exists())
+
+
+class DownloadTest(unittest.TestCase):
+    def setUp(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/sprite.gif":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"GIF89a-bytes")
+                elif self.path == "/large.gif":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(bytes((1 << 20) + 1))
+                elif self.path == "/garbled.gif":
+                    self.wfile.write(b"this is not HTTP\r\n\r\n")
+                else:
+                    self.send_error(404 if self.path == "/missing.gif" else 500)
+
+            def log_message(self, *arguments):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    # Equivalence Class: a file that the server has — its bytes
+    def test_existing_file_is_returned(self):
+        self.assertEqual(sprite_shader.download(f"{self.base}/sprite.gif"), b"GIF89a-bytes")
+
+    # Equivalence Class: HTTP 404 — None
+    def test_missing_file_gives_none(self):
+        self.assertIsNone(sprite_shader.download(f"{self.base}/missing.gif"))
+
+    # Equivalence Class: another HTTP error — ShaderError that names the URL
+    def test_server_error_is_reported(self):
+        with self.assertRaisesRegex(ShaderError, "broken.gif"):
+            sprite_shader.download(f"{self.base}/broken.gif")
+
+    # Equivalence Class: a reply that is not HTTP — ShaderError that names the URL
+    def test_reply_that_is_not_http_is_reported(self):
+        with self.assertRaisesRegex(ShaderError, "garbled.gif"):
+            sprite_shader.download(f"{self.base}/garbled.gif")
+
+    # Equivalence Class: a response above one mebibyte — ShaderError
+    def test_oversized_file_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "large.gif"):
+            sprite_shader.download(f"{self.base}/large.gif")
+
+    # Equivalence Class: a server that does not answer — ShaderError that names the URL
+    def test_unreachable_server_is_reported(self):
+        with self.assertRaisesRegex(ShaderError, "127.0.0.1:1/sprite.gif"):
+            sprite_shader.download("http://127.0.0.1:1/sprite.gif")
+
+
+GH_URL = "https://api.github.com/repos/someone/sprites/contents/sprites/bunny/walk.gif?ref=" + "a" * 40
+GH_NOT_FOUND = (1, b'{"message":"Not Found"}', b"gh: Not Found (HTTP 404)\n")
+
+
+class FakeGh:
+    def __init__(self, *results):
+        self.results = list(results)
+        self.commands = []
+        self.options = []
+
+    def __call__(self, command, **options):
+        self.commands.append(command)
+        self.options.append(options)
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        returncode, stdout, stderr = result
+        return subprocess.CompletedProcess(command, returncode, stdout, stderr)
+
+
+class GhDownloadTest(unittest.TestCase):
+    # Equivalence Class: gh prints the file — its bytes, asked for with the raw media type and a timeout
+    def test_file_comes_back_as_bytes(self):
+        gh = FakeGh((0, b"GIF89a", b""))
+
+        data = sprite_shader.gh_download(GH_URL, executable="gh", run=gh)
+
+        self.assertEqual(data, b"GIF89a")
+        self.assertEqual(gh.commands, [["gh", "api", "-H", "Accept: application/vnd.github.raw", GH_URL]])
+        self.assertIs(gh.options[0]["capture_output"], True)
+        self.assertEqual(gh.options[0]["timeout"], sprite_shader.GH_TIMEOUT)
+
+    # Equivalence Class: 404 for the file in a repository that gh can read — None, after one look at the repository
+    def test_missing_file_in_a_readable_repository_is_none(self):
+        gh = FakeGh(GH_NOT_FOUND, (0, b"{}", b""))
+
+        self.assertIsNone(sprite_shader.gh_download(GH_URL, executable="gh", run=gh))
+        self.assertEqual(gh.commands[1], ["gh", "api", "https://api.github.com/repos/someone/sprites"])
+
+    # Equivalence Class: a URL that is not a file of a repository on api.github.com — ShaderError that names it, and gh does not run
+    def test_url_outside_the_github_api_is_an_error(self):
+        for url in ("https://example.com/sprites/bunny/walk.gif", "https://api.github.com/users/someone"):
+            with self.subTest(url=url):
+                gh = FakeGh(GH_NOT_FOUND, GH_NOT_FOUND)
+
+                with self.assertRaisesRegex(ShaderError, url) as caught:
+                    sprite_shader.gh_download(url, executable="gh", run=gh)
+
+                self.assertNotIsInstance(caught.exception, sprite_shader.SourceUnavailable)
+                self.assertEqual(gh.commands, [])
+
+    # Equivalence Class: 404 for the file and for its repository — SourceUnavailable that names the repository
+    def test_unreadable_repository_is_unavailable(self):
+        gh = FakeGh(GH_NOT_FOUND, GH_NOT_FOUND)
+
+        with self.assertRaisesRegex(sprite_shader.SourceUnavailable, "someone/sprites"):
+            sprite_shader.gh_download(GH_URL, executable="gh", run=gh)
+
+    # Equivalence Class: gh without a login, exit 4 — SourceUnavailable that says gh auth login, after one call
+    def test_missing_login_is_unavailable(self):
+        gh = FakeGh((4, b"", b"To get started with GitHub CLI, please run:  gh auth login\n"))
+
+        with self.assertRaisesRegex(sprite_shader.SourceUnavailable, "gh auth login"):
+            sprite_shader.gh_download(GH_URL, executable="gh", run=gh)
+
+        self.assertEqual(len(gh.commands), 1)
+
+    # Equivalence Class: no gh on the PATH — SourceUnavailable, and nothing runs
+    def test_missing_gh_is_unavailable(self):
+        gh = FakeGh()
+
+        with mock.patch.object(sprite_shader.shutil, "which", return_value=None):
+            with self.assertRaises(sprite_shader.SourceUnavailable) as caught:
+                sprite_shader.gh_download(GH_URL, run=gh)
+
+        self.assertEqual(
+            str(caught.exception),
+            "gh is not on the PATH: install gh, run gh auth login, then ghostty/apply.sh again",
+        )
+
+        self.assertEqual(gh.commands, [])
+
+    # Equivalence Class: gh found on the PATH — that executable runs
+    def test_gh_of_the_path_runs(self):
+        gh = FakeGh((0, b"GIF89a", b""))
+
+        with mock.patch.object(sprite_shader.shutil, "which", return_value="/opt/bin/gh"):
+            sprite_shader.gh_download(GH_URL, run=gh)
+
+        self.assertEqual(gh.commands[0][0], "/opt/bin/gh")
+
+    # Equivalence Class: another HTTP error for the file, or for the repository after a 404 — ShaderError with the words of gh, not SourceUnavailable
+    def test_other_failures_are_errors(self):
+        server_error = (1, b"", b"gh: Server Error (HTTP 500)\n")
+        for results in ((server_error,), (GH_NOT_FOUND, server_error)):
+            with self.subTest(calls=len(results)):
+                with self.assertRaisesRegex(ShaderError, "HTTP 500") as caught:
+                    sprite_shader.gh_download(GH_URL, executable="gh", run=FakeGh(*results))
+
+                self.assertNotIsInstance(caught.exception, sprite_shader.SourceUnavailable)
+                self.assertIn(GH_URL, str(caught.exception))
+
+    # Equivalence Class: gh that runs too long or cannot start — ShaderError that names the URL
+    def test_timeout_and_os_errors_are_errors(self):
+        for failure in (subprocess.TimeoutExpired("gh", 20), OSError("boom")):
+            with self.subTest(failure=type(failure).__name__):
+                with self.assertRaisesRegex(ShaderError, "repos/someone/sprites") as caught:
+                    sprite_shader.gh_download(GH_URL, executable="gh", run=FakeGh(failure))
+
+                self.assertNotIsInstance(caught.exception, sprite_shader.SourceUnavailable)
+
+    # Equivalence Class: a file over the download limit — ShaderError
+    def test_oversized_file_is_an_error(self):
+        gh = FakeGh((0, b"x" * (sprite_shader.MAX_DOWNLOAD_BYTES + 1), b""))
+
+        with self.assertRaisesRegex(ShaderError, "more than"):
+            sprite_shader.gh_download(GH_URL, executable="gh", run=gh)
+
+    # Equivalence Class: SourceUnavailable — a ShaderError, so callers that catch ShaderError still see it
+    def test_unavailable_is_a_shader_error(self):
+        self.assertTrue(issubclass(sprite_shader.SourceUnavailable, ShaderError))
+
+
+TINY = sprite_shader.Species(
+    side=8,
+    walk=((1, 2, 3, 4, 5, 6, 7, 8) + (0,) * 56,),
+    idle=((0,) * 64, (15,) + (0,) * 63),
+    palette=(RED, GREEN, BLUE),
+)
+LARGE = sprite_shader.Species(side=16, walk=((0,) * 256,), idle=((0,) * 256,), palette=(WHITE,))
+SPECIES = {"tiny": TINY, "large": LARGE}
+SETTINGS = sprite_shader.Config(scale=2.0, opacity=0.5, speed=30.0, segment=12.5, contrast=4.5, generations=())
+LINUX = sprite_shader.Platform(linear=True, y_down=False)
+MACOS = sprite_shader.Platform(linear=False, y_down=True)
+UNIFORMS = """#version 430 core
+uniform vec3 iResolution;
+uniform float iTime;
+uniform vec3 iBackgroundColor;
+uniform vec3 iForegroundColor;
+uniform sampler2D iChannel0;
+out vec4 color;
+void mainImage(out vec4 fragColor, in vec2 fragCoord);
+void main() { mainImage(color, gl_FragCoord.xy); }
+"""
+
+
+def render(walk, fly, platform=LINUX):
+    return sprite_shader.render_shader(sprite_shader.Generation("kanto", walk, fly), SPECIES, SETTINGS, platform, THEME)
+
+
+def constant(shader, name):
+    return re.search(rf"^const \w+ {name} = ([^;]+);$", shader, re.M).group(1)
+
+
+def array(shader, name):
+    return re.search(rf"^const \w+ {name}\[[^\]]*\] = \w+\[[^\]]*\]\((.*?)\);$", shader, re.M | re.S).group(1)
+
+
+def integers(shader, name):
+    return [int(value) for value in re.findall(r"(?<![A-Za-z\d])-?\d+", array(shader, name))]
+
+
+def words(shader):
+    return [int(value, 16) for value in re.findall(r"0x([0-9A-Fa-f]+)u", array(shader, "PIX"))]
+
+
+def colors(shader):
+    return [
+        tuple(round(float(part) * 255) for part in match)
+        for match in re.findall(r"vec3\(([\d.]+), ([\d.]+), ([\d.]+)\)", array(shader, "PAL"))
+    ]
+
+
+class RenderShaderTest(unittest.TestCase):
+    # Equivalence Class: settings on Linux — the settings as constants, linear colors, Y axis up
+    def test_settings_and_linux_platform_become_constants(self):
+        shader = render(("tiny",), ())
+
+        self.assertEqual(float(constant(shader, "SCALE")), 2.0)
+        self.assertEqual(float(constant(shader, "OPACITY")), 0.5)
+        self.assertEqual(float(constant(shader, "SPEED")), 30.0)
+        self.assertEqual(float(constant(shader, "SEGMENT")), 12.5)
+        self.assertEqual(float(constant(shader, "MIN_TEXT_CONTRAST")), 4.5)
+        self.assertEqual(constant(shader, "LINEAR"), "true")
+        self.assertEqual(constant(shader, "Y_DOWN"), "false")
+
+    # Equivalence Class: macOS — native colors, Y axis down
+    def test_macos_platform_becomes_constants(self):
+        shader = render(("tiny",), (), MACOS)
+
+        self.assertEqual(constant(shader, "LINEAR"), "false")
+        self.assertEqual(constant(shader, "Y_DOWN"), "true")
+
+    # Equivalence Class: a Pokémon listed more than once — one sprite for each entry, one set of pixels for each name
+    def test_repeated_pokemon_share_their_pixels(self):
+        shader = render(("tiny", "large", "tiny"), ("large",))
+
+        self.assertEqual(constant(shader, "SPRITES"), "4")
+        self.assertEqual(constant(shader, "SPECIES"), "2")
+        self.assertEqual(integers(shader, "SPECIES_OF"), [0, 1, 0, 1])
+        self.assertEqual(len(words(shader)), 24 + 64)
+
+    # Equivalence Class: walk and fly lists — the walkers come first and WALKERS counts them
+    def test_walkers_come_before_flyers(self):
+        self.assertEqual(constant(render(("tiny", "large", "tiny"), ("large",)), "WALKERS"), "3")
+        self.assertEqual(constant(render((), ("tiny",)), "WALKERS"), "0")
+        self.assertEqual(constant(render(("tiny",), ()), "WALKERS"), "1")
+
+    # Equivalence Class: sprites of different sizes — each has its side and the position of its first word
+    def test_each_species_has_its_side_and_word_offset(self):
+        shader = render(("tiny", "large"), ())
+
+        self.assertEqual(integers(shader, "SIDE"), [8, 16])
+        self.assertEqual(integers(shader, "FIRST_WORD"), [0, 24])
+
+    # Equivalence Class: walk and idle frames — each species has the count of its walk frames and of its idle frames
+    def test_each_species_has_its_frame_ranges(self):
+        shader = render(("tiny", "large"), ())
+
+        self.assertEqual(integers(shader, "WALK_FRAMES"), [1, 1])
+        self.assertEqual(integers(shader, "IDLE_FRAMES"), [2, 1])
+
+    # Equivalence Class: pixels — packed words of each frame, walk before idle, species in list order
+    def test_pixels_are_packed_in_frame_order(self):
+        packed = words(render(("tiny", "large"), ()))
+
+        self.assertEqual(packed[0], 0x87654321)
+        self.assertEqual(packed[1:16], [0] * 15)
+        self.assertEqual(packed[16], 0xF)
+        self.assertEqual(packed[17:], [0] * 71)
+
+    # Equivalence Class: palettes — sixteen entries for each species, entry 0 unused, then the colors
+    def test_each_species_has_sixteen_palette_entries(self):
+        palette = colors(render(("tiny", "large"), ()))
+
+        self.assertEqual(len(palette), 32)
+        self.assertEqual(palette[1:4], [RED, GREEN, BLUE])
+        self.assertEqual(palette[17], WHITE)
+
+    # Equivalence Class: two species with the same pixels and other palettes — one set of words, and a palette for each
+    def test_species_with_the_same_pixels_share_their_words(self):
+        recolored = sprite_shader.Species(side=8, walk=TINY.walk, idle=TINY.idle, palette=(WHITE, RED, BLUE))
+
+        shader = sprite_shader.render_shader(
+            sprite_shader.Generation("kanto", ("tiny", "recolored", "large"), ()),
+            {**SPECIES, "recolored": recolored},
+            SETTINGS,
+            LINUX,
+            THEME,
+        )
+
+        self.assertEqual(integers(shader, "FIRST_WORD"), [0, 0, 24])
+        self.assertEqual(len(words(shader)), 24 + 64)
+        self.assertEqual(colors(shader)[1:4], [RED, GREEN, BLUE])
+        self.assertEqual(colors(shader)[17:20], [WHITE, RED, BLUE])
+
+    # Equivalence Class: the first line of a shader — the generator and the config file of its theme
+    def test_shader_names_the_generator_of_its_theme(self):
+        generation = sprite_shader.Generation("kanto", ("tiny",), ())
+
+        self.assertEqual(
+            render(("tiny",), ()).splitlines()[0],
+            "// Generated by ghostty/pokemon_shader.py from ghostty/pokemon.toml. Do not edit.",
+        )
+        self.assertEqual(
+            sprite_shader.render_shader(generation, SPECIES, SETTINGS, LINUX, OTHER).splitlines()[0],
+            "// Generated by ghostty/miffy_shader.py from ghostty/miffy.toml. Do not edit.",
+        )
+
+    # Equivalence Class: a rendered shader with the uniforms of Ghostty — it compiles as GLSL 4.30
+    @unittest.skipUnless(shutil.which("glslangValidator"), "glslangValidator is not installed")
+    def test_shader_compiles(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for platform in (LINUX, MACOS):
+            with self.subTest(platform=platform):
+                source = directory / "pokemon.frag"
+                source.write_text(UNIFORMS + render(("tiny", "large", "tiny"), ("large",), platform))
+
+                result = subprocess.run(["glslangValidator", str(source)], capture_output=True, text=True)
+
+                self.assertEqual(result.returncode, 0, result.stdout)
+
+
+class WriteShadersTest(unittest.TestCase):
+    def setUp(self):
+        self.out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "shaders"
+
+    # Equivalence Class: an output directory that does not exist — created with one file for each generation
+    def test_each_generation_gets_a_file(self):
+        sprite_shader.write_shaders({"gen1": "one", "gen2": "two"}, self.out, THEME)
+
+        self.assertEqual((self.out / "pokemon-gen1.glsl").read_text(), "one")
+        self.assertEqual((self.out / "pokemon-gen2.glsl").read_text(), "two")
+
+    # Equivalence Class: a generation that already has a file — the file has the new text
+    def test_existing_file_is_replaced(self):
+        sprite_shader.write_shaders({"gen1": "old"}, self.out, THEME)
+
+        sprite_shader.write_shaders({"gen1": "new"}, self.out, THEME)
+
+        self.assertEqual((self.out / "pokemon-gen1.glsl").read_text(), "new")
+
+    # Equivalence Class: no pokemon.glsl yet — a link to the first generation of the config
+    def test_new_link_points_at_the_first_generation(self):
+        sprite_shader.write_shaders({"gen2": "two", "gen1": "one"}, self.out, THEME)
+
+        self.assertTrue((self.out / "pokemon.glsl").is_symlink())
+        self.assertEqual((self.out / "pokemon.glsl").read_text(), "two")
+
+    # Equivalence Class: a link to a generation that stays in the config — the link keeps its target
+    def test_link_to_a_remaining_generation_stays(self):
+        sprite_shader.write_shaders({"gen1": "one", "gen2": "two"}, self.out, THEME)
+        (self.out / "pokemon.glsl").unlink()
+        (self.out / "pokemon.glsl").symlink_to(self.out / "pokemon-gen2.glsl")
+
+        sprite_shader.write_shaders({"gen1": "one", "gen2": "two"}, self.out, THEME)
+
+        self.assertEqual((self.out / "pokemon.glsl").read_text(), "two")
+
+    # Equivalence Class: a generation that left the config — its file is removed, files of other names stay
+    def test_file_of_a_removed_generation_is_deleted(self):
+        sprite_shader.write_shaders({"old": "old", "gen1": "one"}, self.out, THEME)
+        (self.out / "cursor.glsl").write_text("cursor")
+        (self.out / "notes.txt").write_text("notes")
+
+        sprite_shader.write_shaders({"gen1": "one"}, self.out, THEME)
+
+        self.assertFalse((self.out / "pokemon-old.glsl").exists())
+        self.assertEqual((self.out / "cursor.glsl").read_text(), "cursor")
+        self.assertEqual((self.out / "notes.txt").read_text(), "notes")
+
+    # Equivalence Class: a link to a generation that left the config — it points at the first generation
+    def test_link_to_a_removed_generation_moves(self):
+        sprite_shader.write_shaders({"old": "old", "gen1": "one"}, self.out, THEME)
+
+        sprite_shader.write_shaders({"gen1": "one"}, self.out, THEME)
+
+        self.assertEqual((self.out / "pokemon.glsl").read_text(), "one")
+
+    # Equivalence Class: two themes in one directory — each removes and links its own files only
+    def test_themes_share_a_directory(self):
+        sprite_shader.write_shaders({"gen1": "one"}, self.out, THEME)
+        sprite_shader.write_shaders({"home": "two"}, self.out, OTHER)
+
+        sprite_shader.write_shaders({"gen2": "three"}, self.out, THEME)
+
+        self.assertFalse((self.out / "pokemon-gen1.glsl").exists())
+        self.assertEqual((self.out / "miffy-home.glsl").read_text(), "two")
+        self.assertEqual((self.out / "miffy.glsl").read_text(), "two")
+        self.assertEqual((self.out / "pokemon.glsl").read_text(), "three")
+
+
+class DefaultCacheDirTest(unittest.TestCase):
+    # Equivalence Class: XDG_CACHE_HOME is set — the cache of a theme and commit is under it
+    def test_cache_is_under_the_xdg_cache_home(self):
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": "/x"}):
+            self.assertEqual(sprite_shader.default_cache_dir(THEME, "abc"), Path("/x/dotfiles/pokemon-sprites/abc"))
+            self.assertEqual(sprite_shader.default_cache_dir(OTHER, "abc"), Path("/x/dotfiles/miffy-sprites/abc"))
+
+    # Equivalence Class: no XDG_CACHE_HOME — the cache is under ~/.cache
+    def test_cache_falls_back_to_the_home_directory(self):
+        environment = {key: value for key, value in os.environ.items() if key != "XDG_CACHE_HOME"}
+        with mock.patch.dict(os.environ, environment, clear=True):
+            self.assertEqual(
+                sprite_shader.default_cache_dir(OTHER, "abc"),
+                Path.home() / ".cache" / "dotfiles" / "miffy-sprites" / "abc",
+            )
+
+
+class MainTest(unittest.TestCase):
+    def setUp(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.config = directory / "pokemon.toml"
+        self.out = directory / "shaders"
+        self.cache = directory / "cache"
+        self.files = {
+            source_url("gen1", "pikachu", "walk"): sprite_gif(8, {0: 1}, [RED]),
+            source_url("gen1", "pikachu", "idle"): sprite_gif(8, {1: 1}, [RED]),
+            source_url("gen1", "zubat", "walk"): sprite_gif(16, {0: 1}, [BLUE]),
+            source_url("gen1", "zubat", "idle"): sprite_gif(16, {1: 1}, [BLUE]),
+        }
+
+    def run_main(self, config, shown_config=None, download=None):
+        self.config.write_text(config, encoding="utf-8")
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = sprite_shader.main(
+                ["--config", str(self.config), "--out-dir", str(self.out), "--cache-dir", str(self.cache)],
+                THEME,
+                download=download or self.files.get,
+                shown_config=lambda: shown_config,
+            )
+        return code, stderr.getvalue()
+
+    # Equivalence Class: a config whose sprites the source has — exit 0 and a shader for each generation
+    def test_every_generation_becomes_a_shader(self):
+        code, _ = self.run_main(
+            '[kanto]\nwalk = ["pikachu"]\nfly = ["zubat"]\n\n[johto]\nwalk = ["pikachu", "pikachu"]\n'
+        )
+
+        self.assertEqual(code, 0)
+        kanto = (self.out / "pokemon-kanto.glsl").read_text()
+        johto = (self.out / "pokemon-johto.glsl").read_text()
+        self.assertEqual((constant(kanto, "SPRITES"), constant(kanto, "WALKERS")), ("2", "1"))
+        self.assertEqual(integers(kanto, "SIDE"), [8, 16])
+        self.assertEqual(integers(kanto, "FIRST_WORD"), [0, 16])
+        self.assertEqual((constant(johto, "SPRITES"), constant(johto, "SPECIES")), ("2", "1"))
+        self.assertEqual((self.out / "pokemon.glsl").read_text(), kanto)
+
+    # Equivalence Class: a Ghostty config dump with native blending — the shaders use native colors
+    def test_shaders_follow_the_ghostty_config(self):
+        code, _ = self.run_main('[kanto]\nwalk = ["pikachu"]\n', "alpha-blending = native\n")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(constant((self.out / "pokemon-kanto.glsl").read_text(), "LINEAR"), "false")
+
+    # Equivalence Class: downloaded sprites — a later run needs no download
+    def test_second_run_uses_the_cache(self):
+        self.run_main('[kanto]\nwalk = ["pikachu"]\n')
+        self.files.clear()
+
+        code, _ = self.run_main('[kanto]\nwalk = ["pikachu"]\n')
+
+        self.assertEqual(code, 0)
+
+    # Equivalence Class: two Pokémon to download — both downloads are in progress at the same time
+    def test_pokemon_download_at_the_same_time(self):
+        both_started = threading.Barrier(2, timeout=2)
+
+        def download(url):
+            if "walk" in url:
+                both_started.wait()
+            return self.files.get(url)
+
+        code, _ = self.run_main('[kanto]\nwalk = ["pikachu", "zubat"]\n', download=download)
+
+        self.assertEqual(code, 0)
+
+    # Equivalence Class: a Pokémon that the source does not have — exit 1, its name and the pinned source on stderr, nothing written
+    def test_unknown_pokemon_fails_without_output(self):
+        code, stderr = self.run_main('[kanto]\nwalk = ["pikachu", "missingno"]\n')
+
+        self.assertEqual(code, 1)
+        self.assertIn("missingno", stderr)
+        self.assertIn("tree/bc761cd4582d5d22072c42bd00f9f18900d464aa/media", stderr)
+        self.assertFalse(self.out.exists())
+
+    # Equivalence Class: a failure after an earlier run — exit 1 and the earlier shaders stay as they were
+    def test_failure_keeps_the_earlier_shaders(self):
+        self.run_main('[kanto]\nwalk = ["pikachu"]\n')
+        earlier = (self.out / "pokemon-kanto.glsl").read_text()
+
+        code, _ = self.run_main('[kanto]\nwalk = ["zubat"]\n\n[johto]\nwalk = ["missingno"]\n')
+
+        self.assertEqual(code, 1)
+        self.assertEqual((self.out / "pokemon-kanto.glsl").read_text(), earlier)
+        self.assertFalse((self.out / "pokemon-johto.glsl").exists())
+
+    # Equivalence Class: a download that fails after an earlier run — exit 1, the reason on stderr, the earlier shaders stay
+    def test_download_error_keeps_the_earlier_shaders(self):
+        self.run_main('[kanto]\nwalk = ["pikachu"]\n')
+        earlier = (self.out / "pokemon-kanto.glsl").read_text()
+
+        def offline(url):
+            raise ShaderError(f"cannot download {url}: the network is unreachable")
+
+        code, stderr = self.run_main('[kanto]\nwalk = ["pikachu", "zubat"]\n', download=offline)
+
+        self.assertEqual(code, 1)
+        self.assertIn("the network is unreachable", stderr)
+        self.assertEqual((self.out / "pokemon-kanto.glsl").read_text(), earlier)
+
+    # Equivalence Class: an output directory that cannot be created — exit 1 and the path on stderr
+    def test_unwritable_output_directory_fails(self):
+        self.out.write_text("a file where the directory should be")
+
+        code, stderr = self.run_main('[kanto]\nwalk = ["pikachu"]\n')
+
+        self.assertEqual(code, 1)
+        self.assertIn(str(self.out), stderr)
+
+    # Equivalence Class: a sprite that the shader cannot hold — exit 1 and its name on stderr
+    def test_unsupported_sprite_fails(self):
+        self.files[source_url("gen1", "pikachu", "idle")] = sprite_gif(16, {1: 1}, [RED])
+
+        code, stderr = self.run_main('[kanto]\nwalk = ["pikachu"]\n')
+
+        self.assertEqual(code, 1)
+        self.assertIn("pikachu", stderr)
+
+    # Equivalence Class: a config that is not valid — exit 1 and the path of the config on stderr
+    def test_invalid_config_fails(self):
+        code, stderr = self.run_main("[kanto]\n")
+
+        self.assertEqual(code, 1)
+        self.assertIn(str(self.config), stderr)
+
+    # Equivalence Class: a theme with another name and label — its own file names, link, success line, and error prefix
+    def test_other_theme_names_its_files_and_messages(self):
+        arguments = ["--config", str(self.config), "--out-dir", str(self.out), "--cache-dir", str(self.cache)]
+        self.config.write_text('[kanto]\nwalk = ["pikachu"]\n', encoding="utf-8")
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = sprite_shader.main(arguments, OTHER, download=self.files.get, shown_config=lambda: None)
+
+        self.assertEqual(code, 0)
+        self.assertEqual((self.out / "miffy.glsl").read_text(), (self.out / "miffy-kanto.glsl").read_text())
+        self.assertIn("Wrote 1 Miffy shaders to", stdout.getvalue())
+
+        self.config.write_text("[kanto]\n", encoding="utf-8")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = sprite_shader.main(arguments, OTHER, download=self.files.get, shown_config=lambda: None)
+
+        self.assertEqual(code, 1)
+        self.assertTrue(stderr.getvalue().startswith("miffy_shader: "), stderr.getvalue())
+
+
+def github_url(name, kind):
+    return f"https://api.github.com/repos/someone/sprites/contents/sprites/{name}/{kind}.gif?ref={SHA}"
+
+
+class GithubSourceTest(unittest.TestCase):
+    # Equivalence Class: a repository and a commit — one URL template of the contents API at that commit, the listing page, and gh as the download
+    def test_source_points_at_the_commit(self):
+        source = sprite_shader.github_source("someone/sprites", SHA)
+
+        self.assertEqual(source.commit, SHA)
+        self.assertEqual(
+            source.urls,
+            (f"https://api.github.com/repos/someone/sprites/contents/sprites/{{name}}/{{kind}}.gif?ref={SHA}",),
+        )
+        self.assertEqual(source.page, f"https://github.com/someone/sprites/tree/{SHA}/sprites")
+        self.assertIs(source.download, sprite_shader.gh_download)
+
+    # Equivalence Class: a theme with a fixed source, and one without — the fixed source, and the source of the config
+    def test_theme_source_wins_over_the_config(self):
+        fixed = sprite_shader.Config(scale=1.0, opacity=1.0, speed=1.0, segment=1.0, contrast=1.0, generations=())
+        configured = sprite_shader.Config(
+            scale=1.0, opacity=1.0, speed=1.0, segment=1.0, contrast=1.0, generations=(),
+            repository="someone/sprites", commit=SHA,
+        )
+
+        self.assertIs(sprite_shader.resolve_source(THEME, fixed), POKEMON_SOURCE)
+        self.assertEqual(
+            sprite_shader.resolve_source(GITHUB, configured), sprite_shader.github_source("someone/sprites", SHA)
+        )
+
+
+class GithubMainTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.config = self.directory / "miffy.toml"
+        self.out = self.directory / "shaders"
+        self.cache = self.directory / "cache"
+        self.files = {
+            github_url("bunny", "walk"): sprite_gif(8, {0: 1}, [RED]),
+            github_url("bunny", "idle"): sprite_gif(8, {1: 1}, [RED]),
+        }
+        self.requested = []
+
+    def download(self, url):
+        self.requested.append(url)
+        return self.files.get(url)
+
+    def unavailable(self, url):
+        raise sprite_shader.SourceUnavailable("gh is not logged in: run gh auth login, then ghostty/apply.sh again")
+
+    def run_main(self, tables='[home]\nwalk = ["bunny"]\n', commit=SHA, cache_dir=True, **options):
+        self.config.write_text(f'repository = "someone/sprites"\ncommit = "{commit}"\n{tables}', encoding="utf-8")
+        arguments = ["--config", str(self.config), "--out-dir", str(self.out)]
+        if cache_dir:
+            arguments += ["--cache-dir", str(self.cache)]
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = sprite_shader.main(arguments, GITHUB, shown_config=lambda: None, **options)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    # Equivalence Class: a config with a repository and a commit — exit 0, and the sprites are asked for at that commit
+    def test_sprites_come_from_the_repository_of_the_config(self):
+        code, _, _ = self.run_main(download=self.download)
+
+        self.assertEqual(code, 0)
+        self.assertTrue((self.out / "miffy-home.glsl").is_file())
+        self.assertEqual(self.requested, [github_url("bunny", "walk"), github_url("bunny", "idle")])
+
+    # Equivalence Class: every sprite in the cache — exit 0 without a download
+    def test_cached_sprites_need_no_download(self):
+        self.run_main(download=self.download)
+
+        def no_download(url):
+            raise AssertionError(f"downloaded {url}")
+
+        code, _, _ = self.run_main(download=no_download)
+
+        self.assertEqual(code, 0)
+
+    # Equivalence Class: a source that this machine cannot use — exit 3, one line on stdout with the reason and the next step, nothing on stderr, nothing written
+    def test_unavailable_source_skips(self):
+        code, stdout, stderr = self.run_main(download=self.unavailable)
+
+        self.assertEqual(code, 3)
+        self.assertEqual(code, sprite_shader.SKIPPED)
+        self.assertEqual(
+            stdout,
+            "Skipped the Miffy shaders: gh is not logged in: run gh auth login, then ghostty/apply.sh again. "
+            "If someone/sprites is not your repository, you cannot read it: "
+            f"to use your own sprites, set repository and commit in {self.config}\n",
+        )
+        self.assertEqual(stderr, "")
+        self.assertFalse(self.out.exists())
+
+    # Equivalence Class: a source that becomes unavailable after an earlier run — exit 3 and the earlier shaders stay
+    def test_skip_keeps_the_earlier_shaders(self):
+        self.run_main(download=self.download)
+        earlier = (self.out / "miffy-home.glsl").read_text()
+        for path in self.cache.iterdir():
+            path.unlink()
+
+        code, _, _ = self.run_main(download=self.unavailable)
+
+        self.assertEqual(code, 3)
+        self.assertEqual((self.out / "miffy-home.glsl").read_text(), earlier)
+
+    # Equivalence Class: a name that the readable repository does not have — exit 1 with the name and the listing of the commit, nothing written
+    def test_unknown_character_fails_with_the_listing(self):
+        code, _, stderr = self.run_main('[home]\nwalk = ["bunny", "ghost"]\n', download=self.download)
+
+        self.assertEqual(code, 1)
+        self.assertIn("ghost", stderr)
+        self.assertIn(f"https://github.com/someone/sprites/tree/{SHA}/sprites", stderr)
+        self.assertFalse(self.out.exists())
+
+    # Equivalence Class: a commit that is not a full SHA — exit 1 with the setting on stderr, before any download
+    def test_malformed_source_fails_before_any_download(self):
+        code, _, stderr = self.run_main(commit="abc123", download=self.download)
+
+        self.assertEqual(code, 1)
+        self.assertIn("commit", stderr)
+        self.assertEqual(self.requested, [])
+
+    # Equivalence Class: no download given — gh_download fetches the sprites
+    def test_gh_is_the_default_download(self):
+        with mock.patch.object(sprite_shader, "gh_download", self.download):
+            code, _, _ = self.run_main()
+
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.requested), 2)
+
+    # Equivalence Class: no --cache-dir — the cache of the theme and of the commit in the config
+    def test_default_cache_follows_the_commit(self):
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.directory / "xdg")}):
+            code, _, _ = self.run_main(cache_dir=False, download=self.download)
+
+        self.assertEqual(code, 0)
+        self.assertTrue((self.directory / "xdg" / "dotfiles" / "miffy-sprites" / SHA / "bunny_walk.gif").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,36 @@
+# Miffy and her friends walk and fly behind the text in Ghostty, on a machine
+# that picks them with `sprites miffy` (zsh/.zshrc). ghostty/apply.sh runs
+# ghostty/miffy_shader.py, which reads this file and writes one shader for
+# each table below to ~/.config/ghostty/shaders. After a change, run
+# ghostty/apply.sh again and reload the Ghostty config.
+
+# The GitHub repository that holds the sprites, and the commit to take them
+# from. gh downloads them, so it needs a login that can read the repository.
+# This repository is private: with another login, ghostty/apply.sh says so and
+# skips the Miffy shaders. To use your own sprites, name your repository and a
+# commit of it here: README.md has the layout and the limits of the GIF files
+repository = "mayone/miffy-sprites"
+commit = "a12e8667eace821710cb0542eacdb3e17251cd2e"
+
+# The same five settings as in ghostty/pokemon.toml, which explains them
+scale = 3
+opacity = 0.6
+contrast = 3
+speed = 24
+segment = 24
+
+# One table for each group that shows up together: zsh/.zshrc points Ghostty
+# at another one for each new window, tab, and split. `walk` sprites walk.
+# `fly` sprites also hover up and down. A name can repeat. It is a directory
+# under sprites/ of the repository above
+[miffy]
+walk = ["miffy", "miffy_blue", "miffy_yellow", "miffy_green"]
+fly = ["bird"]
+
+[friends]
+walk = ["miffy", "melanie", "miffy_blue", "melanie"]
+fly = ["butterfly"]
+
+[party]
+walk = ["miffy", "melanie", "miffy_blue", "miffy_yellow", "miffy_green", "melanie"]
+fly = ["bird", "butterfly", "bird"]

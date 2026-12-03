@@ -17,16 +17,34 @@ main() {
   else
     link_config "$GHOSTTY_DIR/linux.ghostty" "$CONFIG_DIR/linux.ghostty"
   fi
-  generate_pokemon_shaders
+  generate_shaders "Pokémon" pokemon_shader.py
+  generate_shaders "Miffy" miffy_shader.py
+  link_default_sprites
 }
 
-generate_pokemon_shaders() {
+generate_shaders() {
+  local label="$1" script="$2" status=0
+
   if ! check_cmd python3; then
-    warn "Skipped the Pokémon shaders: python3 is missing, run mise/apply.sh first"
+    warn "Skipped the $label shaders: python3 is missing, run mise/apply.sh first"
     return 0
   fi
-  if ! python3 "$GHOSTTY_DIR/pokemon_shader.py"; then
-    warn "Did not generate the Pokémon shaders: fix the error above and run ghostty/apply.sh again"
+  python3 "$GHOSTTY_DIR/$script" || status=$?
+  if [[ $status -ne 0 && $status -ne 3 ]]; then
+    warn "Did not generate the $label shaders: fix the error above and run ghostty/apply.sh again"
+  fi
+}
+
+# config.ghostty loads shaders/sprites.glsl, the link that sprites in
+# zsh/.zshrc points at a theme. The first run points it at the Pokémon theme.
+# A later run keeps what is there: a link to a theme, also to one without
+# shaders or to none.glsl, which does not exist, and a file of the user
+link_default_sprites() {
+  local shaders_dir="$HOME/.config/ghostty/shaders"
+
+  if [[ ! -L "$shaders_dir/sprites.glsl" && ! -e "$shaders_dir/sprites.glsl" ]]; then
+    mkdir -p "$shaders_dir"
+    ln -s pokemon.glsl "$shaders_dir/sprites.glsl"
   fi
 }
 
