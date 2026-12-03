@@ -1826,6 +1826,28 @@ def second_kicked_kind(first, other):
     return other + 1 if other >= first else other
 
 
+KICKED_KIND = """int kickedKind(int scene, int kicker) {
+    int first = int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0x51u) % uint(BALLS));
+    if (kicker == 0 || BALLS < 2) return first;
+    int other = int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0xA7u) % uint(max(BALLS - 1, 1)));
+    return other >= first ? other + 1 : other;
+}
+"""
+
+WOBBLING_KIND = """int wobblingKind(int changes) {
+    int scene = changes / SCENE_CHANGES;
+    int left = BALLS - KICKERS;
+    if (left < 1) return kickedKind(scene, 0);
+    int place = changes % left;
+    int a = BALL_PLACE[kickedKind(scene, 0)];
+    int b = BALL_PLACE[kickedKind(scene, KICKERS - 1)];
+    if (place >= min(a, b)) place++;
+    if (KICKERS > 1 && place >= max(a, b)) place++;
+    return BALL_ORDER[place];
+}
+"""
+
+
 def species_with_idle_box_2_5_3_6():
     first = [0] * 64
     first[3 * 8 + 2] = 1
@@ -2002,20 +2024,13 @@ class RenderBallsTest(unittest.TestCase):
         self.assertNotIn("% uint(BALLS - 1)", shader)
         self.assertIn("% uint(max(BALLS - 1, 1))", shader)
 
-    # Equivalence Class: the kind functions of a shader with balls — the second kicked kind skips the first, and the wobbling ball skips every kicked kind, as the model of the test above does
+    # Equivalence Class: the kind functions of a shader with balls, with one and with two kickers — the exact text that wobbling_kind and second_kicked_kind model: one kind for every kicker below two kinds, the second kicked kind skips the first, and the wobbling ball skips every kicked kind
     def test_kinds_follow_the_model(self):
-        shader = render_balls()
-
-        for line in (
-            "int other = int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0xA7u) % uint(max(BALLS - 1, 1)));",
-            "return other >= first ? other + 1 : other;",
-            "int left = BALLS - KICKERS;",
-            "if (left < 1) return kickedKind(scene, 0);",
-            "if (place >= min(a, b)) place++;",
-            "if (KICKERS > 1 && place >= max(a, b)) place++;",
-        ):
-            with self.subTest(line=line):
-                self.assertIn(line, shader)
+        for walk in (("tiny",), ("tiny", "large")):
+            shader = render_balls(walk=walk)
+            with self.subTest(walk=walk):
+                self.assertIn(KICKED_KIND, shader)
+                self.assertIn(WOBBLING_KIND, shader)
 
     # Equivalence Class: the places of the balls — the longer side in one part for each ball, the wobbling ball in the first part and each kicker in the next, a rim at the ends of the pane and a gap at the borders between parts, and no negative room
     def test_each_ball_has_a_part_of_the_longer_side(self):
@@ -2064,13 +2079,16 @@ class RenderBallsTest(unittest.TestCase):
         )
         self.assertIn("rollFrom(leg, iTime - before, kicked - before, kicker)", shader)
 
-    # Equivalence Class: the chase of a kicker — the phase of its own sprite number, the speed of a walker or a flyer, its own idle box and sprite size, and nothing fixed to the first sprite
+    # Equivalence Class: the chase of a kicker — the phase of its own sprite number, the speed of a walker or a flyer, its own idle box for the reach, the centre, and the feet of its seat, its own sprite size, and nothing fixed to the first sprite
     def test_each_kicker_has_its_own_phase_speed_and_seat(self):
         shader = render_balls()
 
         self.assertEqual(shader.count("random(uint(kicker) * 17u + 3u)"), 2)
         self.assertIn("float speed = SPEED * SCALE * (kicker < WALKERS ? 1.0 : FLY_SPEED_FACTOR);", shader)
         self.assertIn("vec4 body = CHASER_BOX[kicker];", shader)
+        self.assertIn("float reach = (SHARED_BOX.y - SHARED_BOX.x + body.y - body.x) * 0.5 + 1.0 + SEAT_GAP;", shader)
+        self.assertIn("float bodyCentre = (body.x + body.y + 1.0) * 0.5 * SCALE;", shader)
+        self.assertIn("float bodyFloor = side - 1.0 - body.w;", shader)
         self.assertEqual(shader.count("float(SIDE[SPECIES_OF[kicker]])"), 2)
         self.assertIn("vec2 spot = kickSpot(index, kicker);", shader)
         self.assertIn("vec2 end = kickSpot(index + 1u, kicker);", shader)
