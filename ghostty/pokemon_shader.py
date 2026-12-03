@@ -6,7 +6,6 @@ import sprite_shader
 
 COMMIT = "bc761cd4582d5d22072c42bd00f9f18900d464aa"
 FOLDERS = ("gen1", "gen2", "gen3", "gen4", "gen5")
-ITEM_COMMIT = "97d1af6e69e0ca7b988526c1722d4e7f63ab5790"
 POKEMON = sprite_shader.Theme(
     name="pokemon",
     label="Pokémon",
@@ -21,12 +20,6 @@ POKEMON = sprite_shader.Theme(
             for folder in FOLDERS
         ),
         page=f"https://github.com/jakobhoeg/vscode-pokemon/tree/{COMMIT}/media",
-        download=sprite_shader.download,
-    ),
-    balls=sprite_shader.Source(
-        commit=ITEM_COMMIT,
-        urls=(f"https://raw.githubusercontent.com/PokeAPI/sprites/{ITEM_COMMIT}/sprites/items/{{name}}.png",),
-        page=f"https://api.github.com/repos/PokeAPI/sprites/git/trees/{ITEM_COMMIT}:sprites/items",
         download=sprite_shader.download,
     ),
 )
