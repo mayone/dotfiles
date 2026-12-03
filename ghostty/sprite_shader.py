@@ -848,6 +848,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
 
 BALL_CONSTANTS = """
 const int BALLS = {balls};
+const int KICKERS = {kickers};
 const float WOBBLE = {wobble};
 const float CHASE = {chase};
 const int SCENE_CHANGES = {scene_changes};
@@ -860,7 +861,7 @@ const int BLOCK_WIDTH = {block_width};
 const int BLOCK_HEIGHT = {block_height};
 const int BALL_WORDS = {ball_words};
 const vec4 SHARED_BOX = {shared_box};
-const vec4 CHASER_BOX = {chaser_box};
+const vec4 CHASER_BOX[KICKERS] = vec4[KICKERS]({chaser_boxes});
 
 const float BALL_CELL = 32.0;
 const float SWINGS = 3.0;
@@ -904,13 +905,22 @@ float sinceBallChange() {
     return mod(iTime + WOBBLE_START - SWINGS * SWING, WOBBLE);
 }
 
-int kickedKind(int scene) {
-    return int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0x51u) % uint(BALLS));
+int kickedKind(int scene, int kicker) {
+    int first = int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0x51u) % uint(BALLS));
+    if (kicker == 0 || BALLS < 2) return first;
+    int other = int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0xA7u) % uint(BALLS - 1));
+    return other >= first ? other + 1 : other;
 }
 
 int wobblingKind(int changes) {
-    int place = changes % max(BALLS - 1, 1);
-    if (BALLS > 1 && place >= BALL_PLACE[kickedKind(changes / SCENE_CHANGES)]) place++;
+    int scene = changes / SCENE_CHANGES;
+    int left = BALLS - KICKERS;
+    if (left < 1) return kickedKind(scene, 0);
+    int place = changes % left;
+    int a = BALL_PLACE[kickedKind(scene, 0)];
+    int b = BALL_PLACE[kickedKind(scene, KICKERS - 1)];
+    if (place >= min(a, b)) place++;
+    if (KICKERS > 1 && place >= max(a, b)) place++;
     return BALL_ORDER[place];
 }
 
@@ -944,11 +954,12 @@ vec2 chaseSeat(uint index, vec2 range) {
     vec2 spot = kickSpot(index);
     float away = kickSpot(index + 1u).x >= spot.x ? -1.0 : 1.0;
     float side = float(SIDE[SPECIES_OF[0]]);
-    float reach = (SHARED_BOX.y - SHARED_BOX.x + CHASER_BOX.y - CHASER_BOX.x) * 0.5 + 1.0 + SEAT_GAP;
+    vec4 body = CHASER_BOX[0];
+    float reach = (SHARED_BOX.y - SHARED_BOX.x + body.y - body.x) * 0.5 + 1.0 + SEAT_GAP;
     float ballCentre = spot.x + (SHARED_BOX.x + SHARED_BOX.y + 1.0) * 0.5 * SCALE;
-    float bodyCentre = (CHASER_BOX.x + CHASER_BOX.y + 1.0) * 0.5 * SCALE;
+    float bodyCentre = (body.x + body.y + 1.0) * 0.5 * SCALE;
     float ballFloor = BALL_CELL - 1.0 - SHARED_BOX.w;
-    float bodyFloor = side - 1.0 - CHASER_BOX.w;
+    float bodyFloor = side - 1.0 - body.w;
     float lift = Y_DOWN ? BALL_CELL - ballFloor - side + bodyFloor : ballFloor - bodyFloor;
     return clamp(vec2(ballCentre + away * reach * SCALE - bodyCentre, spot.y + lift * SCALE), vec2(0.0), range);
 }
@@ -1013,7 +1024,7 @@ uint ballIndex(int kind, int x, int y) {
 vec4 ballTexel(bool kicked, vec2 fragCoord) {
     int changes = ballChanges();
     int scene = changes / SCENE_CHANGES;
-    int kind = kicked ? kickedKind(scene) : wobblingKind(changes);
+    int kind = kicked ? kickedKind(scene, 0) : wobblingKind(changes);
     vec4 box = BALL_BOX[kind];
     vec3 state = kicked ? kickedBall() : vec3(wobblingSpot(scene), wobbleAngle());
     vec2 pivot = kicked ? vec2(BALL_CELL * 0.5) : vec2((box.x + box.y + 1.0) * 0.5, box.w + 1.0);
@@ -1079,7 +1090,9 @@ def _bounds(points: Sequence[tuple[int, int]]) -> Box:
     return min(columns), max(columns), min(rows), max(rows)
 
 
-def _render_balls(generation: Generation, chaser: Species, config: Config, balls: Mapping[str, Ball]) -> dict[str, str]:
+def _render_balls(
+    generation: Generation, kickers: Sequence[Species], config: Config, balls: Mapping[str, Ball]
+) -> dict[str, str]:
     kinds = [balls[name] for name in config.balls]
     left = min(kind.box[0] for kind in kinds)
     right = max(kind.box[1] for kind in kinds)
@@ -1095,6 +1108,7 @@ def _render_balls(generation: Generation, chaser: Species, config: Config, balls
     order = ball_order(generation.name, config.balls)
     constants = BALL_CONSTANTS.format(
         balls=len(kinds),
+        kickers=len(kickers),
         wobble=repr(config.wobble),
         chase=repr(config.chase),
         scene_changes=max(1, int(config.swap / config.wobble + 0.5)),
@@ -1107,7 +1121,7 @@ def _render_balls(generation: Generation, chaser: Species, config: Config, balls
         block_height=bottom - top + 1,
         ball_words=len(words) // len(kinds),
         shared_box=_glsl_box((left, right, top, bottom)),
-        chaser_box=_glsl_box(idle_box(chaser)),
+        chaser_boxes=", ".join(_glsl_box(idle_box(kicker)) for kicker in kickers),
     )
     data = BALL_DATA.format(
         order=_glsl_list(order),
@@ -1150,7 +1164,7 @@ def render_shader(
         palette += [(0, 0, 0), *entry.palette, *[(0, 0, 0)] * (MAX_COLORS - len(entry.palette))]
     ball_parts = NO_BALLS
     if config.balls:
-        ball_parts = _render_balls(generation, species[sprites[0]], config, balls or {})
+        ball_parts = _render_balls(generation, [species[name] for name in sprites[:2]], config, balls or {})
     return SHADER_TEMPLATE.format(
         **ball_parts,
         theme=theme.name,

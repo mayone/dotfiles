@@ -1812,10 +1812,26 @@ def render_balls(
 
 
 def wobbling_kind(order, place, kicked, changes):
-    position = changes % max(len(order) - 1, 1)
-    if len(order) > 1 and position >= place[kicked]:
-        position += 1
+    left = len(order) - len(kicked)
+    if left < 1:
+        return kicked[0]
+    position = changes % left
+    for taken in sorted(place[kind] for kind in kicked):
+        if position >= taken:
+            position += 1
     return order[position]
+
+
+def second_kicked_kind(first, other):
+    return other + 1 if other >= first else other
+
+
+def species_with_idle_box_2_5_3_6():
+    first = [0] * 64
+    first[3 * 8 + 2] = 1
+    second = [0] * 64
+    second[6 * 8 + 5] = 1
+    return sprite_shader.Species(side=8, walk=((1,) * 64,), idle=(tuple(first), tuple(second)), palette=(RED,))
 
 
 class RenderBallsTest(unittest.TestCase):
@@ -1894,27 +1910,52 @@ class RenderBallsTest(unittest.TestCase):
         self.assertEqual(palette[1], RED)
         self.assertEqual(palette[17:19], [GREEN, BLUE])
 
+    # Equivalence Class: a table of one sprite, and tables of two and three sprites in walk, in fly, and in both — one kicker, then two
+    def test_kickers_are_the_first_two_sprites(self):
+        self.assertEqual(constant(render_balls(walk=("tiny",)), "KICKERS"), "1")
+        tables = (
+            (("tiny", "large"), ()),
+            (("tiny", "large"), ("large",)),
+            (("tiny",), ("large",)),
+            ((), ("tiny", "large")),
+            (("tiny", "tiny"), ()),
+        )
+        for walk, fly in tables:
+            with self.subTest(walk=walk, fly=fly):
+                self.assertEqual(constant(render_balls(walk=walk, fly=fly), "KICKERS"), "2")
+
+    # Equivalence Class: two kickers of different species, and one species twice — the idle box of each kicker, in sprite order
+    def test_each_kicker_has_its_idle_box(self):
+        walker = species_with_idle_box_2_5_3_6()
+
+        shader = render_balls(walk=("walker", "large"), species={"walker": walker, "large": LARGE})
+
+        self.assertEqual(floats(array(shader, "CHASER_BOX")), [2.0, 5.0, 3.0, 6.0, 0.0, 15.0, 0.0, 15.0])
+        self.assertEqual(floats(array(render_balls(walk=("tiny", "tiny")), "CHASER_BOX")), [0.0] * 8)
+
+    # Equivalence Class: a table of one sprite — one box in the array of kicker boxes
+    def test_single_kicker_has_one_box(self):
+        self.assertEqual(floats(array(render_balls(walk=("large",)), "CHASER_BOX")), [0.0, 15.0, 0.0, 15.0])
+
     # Equivalence Class: idle frames with pixels at different places, a walk frame that is full — the box around the idle pixels
     def test_chaser_box_covers_every_idle_frame(self):
-        first = [0] * 64
-        first[3 * 8 + 2] = 1
-        second = [0] * 64
-        second[6 * 8 + 5] = 1
-        walker = sprite_shader.Species(side=8, walk=((1,) * 64,), idle=(tuple(first), tuple(second)), palette=(RED,))
+        walker = species_with_idle_box_2_5_3_6()
 
         shader = render_balls(walk=("walker", "tiny"), species={"walker": walker, "tiny": TINY})
 
         self.assertEqual(sprite_shader.idle_box(walker), (2, 5, 3, 6))
-        self.assertEqual(floats(constant(shader, "CHASER_BOX")), [2.0, 5.0, 3.0, 6.0])
+        self.assertEqual(floats(array(shader, "CHASER_BOX"))[:4], [2.0, 5.0, 3.0, 6.0])
 
     # Equivalence Class: no walker, so the first flyer chases — the idle box of that flyer
     def test_first_flyer_chases_without_a_walker(self):
-        self.assertEqual(floats(constant(render_balls(walk=(), fly=("tiny", "large")), "CHASER_BOX")), [0.0] * 4)
+        self.assertEqual(floats(array(render_balls(walk=(), fly=("tiny", "large")), "CHASER_BOX"))[:4], [0.0] * 4)
 
     # Equivalence Class: a first sprite whose idle frames are transparent — the whole canvas as its box
     def test_chaser_without_idle_pixels_takes_the_whole_canvas(self):
         self.assertEqual(sprite_shader.idle_box(LARGE), (0, 15, 0, 15))
-        self.assertEqual(floats(constant(render_balls(walk=("large", "tiny")), "CHASER_BOX")), [0.0, 15.0, 0.0, 15.0])
+        self.assertEqual(
+            floats(array(render_balls(walk=("large", "tiny")), "CHASER_BOX"))[:4], [0.0, 15.0, 0.0, 15.0]
+        )
 
     # Equivalence Class: four balls in two generations — another order for each generation, and its inverse
     def test_ball_order_follows_the_generation(self):
@@ -1928,24 +1969,45 @@ class RenderBallsTest(unittest.TestCase):
         self.assertEqual((integers(kanto, "BALL_ORDER"), integers(kanto, "BALL_PLACE")), ([3, 2, 0, 1], [2, 3, 1, 0]))
         self.assertEqual((integers(johto, "BALL_ORDER"), integers(johto, "BALL_PLACE")), ([1, 2, 3, 0], [3, 0, 1, 2]))
 
-    # Equivalence Class: 1, 2, 3, and 38 balls, each one kicked in turn — the wobbling ball is another kind, and K - 1 changes in a row show K - 1 kinds
+    # Equivalence Class: 1, 2, 3, 4, and 38 balls with one and with two kickers, every choice of kicked kinds — the balls differ, and the wobbling ball shows each kind that is left once before it repeats; with no kind left it is the first kicked kind
     def test_wobbling_ball_takes_turns_through_the_other_kinds(self):
-        for count in (1, 2, 3, 38):
+        for count in (1, 2, 3, 4, 38):
             names = tuple(f"ball-{index}" for index in range(count))
             shader = render_balls(names=names, kinds={name: DOT for name in names})
             order = integers(shader, "BALL_ORDER")
             place = integers(shader, "BALL_PLACE")
             self.assertEqual(sorted(order), list(range(count)))
             self.assertEqual([order[position] for position in place], list(range(count)))
-            for kicked in range(count):
+            one_kicker = [(first,) for first in range(count)]
+            two_kickers = [
+                (first, second_kicked_kind(first, other)) for first in range(count) for other in range(count - 1)
+            ] or [(0, 0)]
+            for kicked in one_kicker + two_kickers:
+                left = count - len(kicked)
                 kinds = [wobbling_kind(order, place, kicked, changes) for changes in range(3 * count)]
                 with self.subTest(count=count, kicked=kicked):
-                    if count == 1:
-                        self.assertEqual(set(kinds), {0})
+                    if left < 1:
+                        self.assertEqual(set(kinds), {kicked[0]})
                         continue
-                    self.assertNotIn(kicked, kinds)
+                    self.assertEqual(len(set(kicked)), len(kicked))
+                    self.assertFalse(set(kinds) & set(kicked))
                     for start in range(2 * count):
-                        self.assertEqual(len(set(kinds[start:start + count - 1])), count - 1)
+                        self.assertEqual(len(set(kinds[start:start + left])), left)
+
+    # Equivalence Class: the kind functions of a shader with balls — the second kicked kind skips the first, and the wobbling ball skips every kicked kind, as the model of the test above does
+    def test_kinds_follow_the_model(self):
+        shader = render_balls()
+
+        for line in (
+            "int other = int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0xA7u) % uint(BALLS - 1));",
+            "return other >= first ? other + 1 : other;",
+            "int left = BALLS - KICKERS;",
+            "if (left < 1) return kickedKind(scene, 0);",
+            "if (place >= min(a, b)) place++;",
+            "if (KICKERS > 1 && place >= max(a, b)) place++;",
+        ):
+            with self.subTest(line=line):
+                self.assertIn(line, shader)
 
     # Equivalence Class: macOS with balls — native colors, Y axis down, and the same ball data
     def test_macos_platform_keeps_the_ball_data(self):
@@ -1972,14 +2034,20 @@ class RenderBallsTest(unittest.TestCase):
         self.assertIn("rollFrom(leg + 1u, iTime - kicked, kickTime(leg + 1u, range) - kicked)", shader)
         self.assertIn("rollFrom(leg, iTime - before, kicked - before)", shader)
 
-    # Equivalence Class: 1, 2, and 3 balls, a walking or a flying chaser, both platforms — the shader compiles as GLSL 4.30
+    # Equivalence Class: 1 to 4 balls; one walker, two walkers and a flyer, a walker and a flyer, two flyers; both platforms — the shader compiles as GLSL 4.30
     @unittest.skipUnless(shutil.which("glslangValidator"), "glslangValidator is not installed")
     def test_shader_with_balls_compiles(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        names = ("dot", "bar", "third")
-        kinds = {**BALL_KINDS, "third": DOT}
-        for count in (1, 2, 3):
-            for walk, fly in ((("tiny", "large"), ("large",)), ((), ("tiny",))):
+        names = ("dot", "bar", "third", "fourth")
+        kinds = {**BALL_KINDS, "third": DOT, "fourth": BAR}
+        tables = (
+            (("tiny",), ()),
+            (("tiny", "large"), ("large",)),
+            (("tiny",), ("large",)),
+            ((), ("tiny", "large")),
+        )
+        for count in (1, 2, 3, 4):
+            for walk, fly in tables:
                 for platform in (LINUX, MACOS):
                     with self.subTest(count=count, walk=walk, platform=platform):
                         source = directory / "pokemon.frag"
