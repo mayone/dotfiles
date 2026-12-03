@@ -835,7 +835,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
         int frame = firstFrame + int(floor(iTime * FRAMES_PER_SECOND)) % frameCount;
         int x = int(local.x);
         int y = Y_DOWN ? int(local.y) : side - 1 - int(local.y);
-        if (walks && to.x < from.x) x = side - 1 - x;
+        if (to.x < from.x) x = side - 1 - x;
         uint index = paletteIndex(species, frame, x, y);
         if (index == 0u) continue;
 
