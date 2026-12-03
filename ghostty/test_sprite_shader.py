@@ -2096,6 +2096,17 @@ class RenderBallsTest(unittest.TestCase):
             with self.subTest(fixed=fixed):
                 self.assertNotIn(fixed, shader)
 
+    # Equivalence Class: a pixel outside the cell of a ball — ballTexel returns before it looks up the kind, the box, and the pivot of that ball
+    def test_ball_kind_is_looked_up_only_inside_the_cell(self):
+        shader = render_balls()
+        body = shader[shader.index("vec4 ballTexel(int ball, vec2 fragCoord) {"):]
+        body = body[:body.index("\n}\n")]
+        outside = body.index("local.x >= BALL_CELL || local.y >= BALL_CELL) return vec4(0.0);")
+
+        for line in ("int kind = ", "vec4 box = BALL_BOX[kind];", "vec2 pivot = "):
+            with self.subTest(line=line):
+                self.assertGreater(body.index(line), outside)
+
     # Equivalence Class: the ball numbers of the draw loop — ball 0 wobbles, and ball k has the kind and the roll of the sprite k - 1
     def test_a_kicked_ball_takes_the_kind_of_its_kicker(self):
         shader = render_balls()

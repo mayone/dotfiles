@@ -1028,12 +1028,12 @@ vec4 ballTexel(int ball, vec2 fragCoord) {
     bool kicked = ball > 0;
     int changes = ballChanges();
     int scene = changes / SCENE_CHANGES;
-    int kind = kicked ? kickedKind(scene, ball - 1) : wobblingKind(changes);
-    vec4 box = BALL_BOX[kind];
     vec3 state = kicked ? kickedBall(ball - 1) : vec3(wobblingSpot(scene), wobbleAngle());
-    vec2 pivot = kicked ? vec2(BALL_CELL * 0.5) : vec2((box.x + box.y + 1.0) * 0.5, box.w + 1.0);
     vec2 local = (fragCoord - floor(state.xy)) / SCALE;
     if (local.x < 0.0 || local.y < 0.0 || local.x >= BALL_CELL || local.y >= BALL_CELL) return vec4(0.0);
+    int kind = kicked ? kickedKind(scene, ball - 1) : wobblingKind(changes);
+    vec4 box = BALL_BOX[kind];
+    vec2 pivot = kicked ? vec2(BALL_CELL * 0.5) : vec2((box.x + box.y + 1.0) * 0.5, box.w + 1.0);
     vec2 arm = vec2(local.x, Y_DOWN ? local.y : BALL_CELL - local.y) - pivot;
     float c = cos(state.z);
     float s = sin(state.z);
