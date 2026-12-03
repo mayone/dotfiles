@@ -951,11 +951,11 @@ vec2 kickSpot(uint index, int kicker) {
     return ballSpot(kicker + 1, pcgHash(index * 0x27D4EB2Fu + BALL_SEED + 0x165667B1u + uint(kicker) * 0x9E3779B1u));
 }
 
-vec2 chaseSeat(uint index, vec2 range) {
-    vec2 spot = kickSpot(index, 0);
-    float away = kickSpot(index + 1u, 0).x >= spot.x ? -1.0 : 1.0;
-    float side = float(SIDE[SPECIES_OF[0]]);
-    vec4 body = CHASER_BOX[0];
+vec2 chaseSeat(uint index, vec2 range, int kicker) {
+    vec2 spot = kickSpot(index, kicker);
+    float away = kickSpot(index + 1u, kicker).x >= spot.x ? -1.0 : 1.0;
+    float side = float(SIDE[SPECIES_OF[kicker]]);
+    vec4 body = CHASER_BOX[kicker];
     float reach = (SHARED_BOX.y - SHARED_BOX.x + body.y - body.x) * 0.5 + 1.0 + SEAT_GAP;
     float ballCentre = spot.x + (SHARED_BOX.x + SHARED_BOX.y + 1.0) * 0.5 * SCALE;
     float bodyCentre = (body.x + body.y + 1.0) * 0.5 * SCALE;
@@ -965,20 +965,20 @@ vec2 chaseSeat(uint index, vec2 range) {
     return clamp(vec2(ballCentre + away * reach * SCALE - bodyCentre, spot.y + lift * SCALE), vec2(0.0), range);
 }
 
-float chaseLegs() {
-    return (iTime + CHASE_START) / CHASE + random(3u);
+float chaseLegs(int kicker) {
+    return (iTime + CHASE_START) / CHASE + random(uint(kicker) * 17u + 3u);
 }
 
-float kickTime(uint leg, vec2 range) {
-    float speed = SPEED * SCALE * (WALKERS > 0 ? 1.0 : FLY_SPEED_FACTOR);
-    float span = distance(chaseSeat(leg, range), chaseSeat(leg + 1u, range));
+float kickTime(uint leg, vec2 range, int kicker) {
+    float speed = SPEED * SCALE * (kicker < WALKERS ? 1.0 : FLY_SPEED_FACTOR);
+    float span = distance(chaseSeat(leg, range, kicker), chaseSeat(leg + 1u, range, kicker));
     float walkShare = min(span / (speed * CHASE), LONGEST_WALK_SHARE);
-    return (float(leg) - random(3u) + walkShare) * CHASE - CHASE_START;
+    return (float(leg) - random(uint(kicker) * 17u + 3u) + walkShare) * CHASE - CHASE_START;
 }
 
-vec3 rollFrom(uint index, float elapsed, float untilNextKick) {
-    vec2 start = kickSpot(index, 0);
-    vec2 end = kickSpot(index + 1u, 0);
+vec3 rollFrom(uint index, float elapsed, float untilNextKick, int kicker) {
+    vec2 start = kickSpot(index, kicker);
+    vec2 end = kickSpot(index + 1u, kicker);
     float span = distance(start, end);
     float duration = min(max(span / (SPEED * SCALE * ROLL_SPEED_FACTOR), SHORTEST_ROLL), untilNextKick);
     float progress = clamp(elapsed / duration, 0.0, 1.0);
@@ -987,13 +987,15 @@ vec3 rollFrom(uint index, float elapsed, float untilNextKick) {
     return vec3(mix(start, end, eased), (end.x >= start.x ? 1.0 : -1.0) * turns * 2.0 * PI * eased);
 }
 
-vec3 kickedBall() {
-    vec2 range = max(iResolution.xy - vec2(float(SIDE[SPECIES_OF[0]]) * SCALE), vec2(1.0));
-    uint leg = uint(floor(chaseLegs()));
-    float kicked = kickTime(leg, range);
-    if (iTime >= kicked) return rollFrom(leg + 1u, iTime - kicked, kickTime(leg + 1u, range) - kicked);
-    float before = kickTime(leg - 1u, range);
-    return rollFrom(leg, iTime - before, kicked - before);
+vec3 kickedBall(int kicker) {
+    vec2 range = max(iResolution.xy - vec2(float(SIDE[SPECIES_OF[kicker]]) * SCALE), vec2(1.0));
+    uint leg = uint(floor(chaseLegs(kicker)));
+    float kicked = kickTime(leg, range, kicker);
+    if (iTime >= kicked) {
+        return rollFrom(leg + 1u, iTime - kicked, kickTime(leg + 1u, range, kicker) - kicked, kicker);
+    }
+    float before = kickTime(leg - 1u, range, kicker);
+    return rollFrom(leg, iTime - before, kicked - before, kicker);
 }
 
 float wobbleAngle() {
@@ -1022,12 +1024,13 @@ uint ballIndex(int kind, int x, int y) {
     return (BALL_PIX[kind * BALL_WORDS + (pixel >> 3)] >> uint((pixel & 7) * 4)) & 15u;
 }
 
-vec4 ballTexel(bool kicked, vec2 fragCoord) {
+vec4 ballTexel(int ball, vec2 fragCoord) {
+    bool kicked = ball > 0;
     int changes = ballChanges();
     int scene = changes / SCENE_CHANGES;
-    int kind = kicked ? kickedKind(scene, 0) : wobblingKind(changes);
+    int kind = kicked ? kickedKind(scene, ball - 1) : wobblingKind(changes);
     vec4 box = BALL_BOX[kind];
-    vec3 state = kicked ? kickedBall() : vec3(wobblingSpot(scene), wobbleAngle());
+    vec3 state = kicked ? kickedBall(ball - 1) : vec3(wobblingSpot(scene), wobbleAngle());
     vec2 pivot = kicked ? vec2(BALL_CELL * 0.5) : vec2((box.x + box.y + 1.0) * 0.5, box.w + 1.0);
     vec2 local = (fragCoord - floor(state.xy)) / SCALE;
     if (local.x < 0.0 || local.y < 0.0 || local.x >= BALL_CELL || local.y >= BALL_CELL) return vec4(0.0);
@@ -1042,23 +1045,23 @@ vec4 ballTexel(bool kicked, vec2 fragCoord) {
 """
 
 BALL_DRAW = """
-    for (int ball = 0; ball < 2; ball++) {
-        vec4 texel = ballTexel(ball == 1, fragCoord);
+    for (int ball = 0; ball <= KICKERS; ball++) {
+        vec4 texel = ballTexel(ball, fragCoord);
         if (texel.a <= 0.0) continue;
         vec3 blended = keepTextReadable(toLinear(mix(shown, texel.rgb, OPACITY * onBackground * texel.a)));
         fragColor.rgb = LINEAR ? blended : toEncoded(blended);
     }
 """
 
-CHASER_CLOCK = """        if (sprite == 0) {
+CHASER_CLOCK = """        if (sprite < KICKERS) {
             segment = CHASE;
-            legs = chaseLegs();
+            legs = chaseLegs(sprite);
         }
 """
 
-CHASER_PATH = """        if (sprite == 0) {
-            from = chaseSeat(uint(leg), range);
-            to = chaseSeat(uint(leg) + 1u, range);
+CHASER_PATH = """        if (sprite < KICKERS) {
+            from = chaseSeat(uint(leg), range, sprite);
+            to = chaseSeat(uint(leg) + 1u, range, sprite);
         }
 """
 

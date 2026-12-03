@@ -2034,23 +2034,50 @@ class RenderBallsTest(unittest.TestCase):
         self.assertEqual((constant(shader, "LINEAR"), constant(shader, "Y_DOWN")), ("false", "true"))
         self.assertEqual(ball_words(shader), [0x01100110, 0x12122121])
 
-    # Equivalence Class: a shader with balls — both balls are drawn before the sprites, and the first sprite follows the chase
-    def test_balls_are_drawn_and_the_first_sprite_chases(self):
+    # Equivalence Class: a shader with balls — the wobbling ball and one ball for each kicker are drawn before the sprites, and each kicker follows its own chase
+    def test_every_ball_is_drawn_and_each_kicker_chases(self):
         shader = render_balls()
         body = shader[shader.index("void mainImage"):]
 
-        self.assertLess(body.index("ballTexel(ball == 1, fragCoord)"), body.index("for (int sprite = 0;"))
-        self.assertIn("legs = chaseLegs();", body)
-        self.assertIn("from = chaseSeat(uint(leg), range);", body)
-        self.assertIn("to = chaseSeat(uint(leg) + 1u, range);", body)
+        self.assertIn("for (int ball = 0; ball <= KICKERS; ball++) {", body)
+        self.assertLess(body.index("ballTexel(ball, fragCoord)"), body.index("for (int sprite = 0;"))
+        self.assertEqual(body.count("if (sprite < KICKERS) {"), 2)
+        self.assertIn("legs = chaseLegs(sprite);", body)
+        self.assertIn("from = chaseSeat(uint(leg), range, sprite);", body)
+        self.assertIn("to = chaseSeat(uint(leg) + 1u, range, sprite);", body)
 
-    # Equivalence Class: a roll that would take longer than the time to the next kick — each roll ends by the next kick
+    # Equivalence Class: a roll that would take longer than the time to the next kick of the same kicker — each roll ends by that kick
     def test_roll_is_limited_by_the_next_kick(self):
         shader = render_balls()
 
         self.assertIn("min(max(span / (SPEED * SCALE * ROLL_SPEED_FACTOR), SHORTEST_ROLL), untilNextKick)", shader)
-        self.assertIn("rollFrom(leg + 1u, iTime - kicked, kickTime(leg + 1u, range) - kicked)", shader)
-        self.assertIn("rollFrom(leg, iTime - before, kicked - before)", shader)
+        self.assertIn(
+            "rollFrom(leg + 1u, iTime - kicked, kickTime(leg + 1u, range, kicker) - kicked, kicker)", shader
+        )
+        self.assertIn("rollFrom(leg, iTime - before, kicked - before, kicker)", shader)
+
+    # Equivalence Class: the chase of a kicker — the phase of its own sprite number, the speed of a walker or a flyer, its own idle box and sprite size, and nothing fixed to the first sprite
+    def test_each_kicker_has_its_own_phase_speed_and_seat(self):
+        shader = render_balls()
+
+        self.assertEqual(shader.count("random(uint(kicker) * 17u + 3u)"), 2)
+        self.assertIn("float speed = SPEED * SCALE * (kicker < WALKERS ? 1.0 : FLY_SPEED_FACTOR);", shader)
+        self.assertIn("vec4 body = CHASER_BOX[kicker];", shader)
+        self.assertEqual(shader.count("float(SIDE[SPECIES_OF[kicker]])"), 2)
+        self.assertIn("vec2 spot = kickSpot(index, kicker);", shader)
+        self.assertIn("vec2 end = kickSpot(index + 1u, kicker);", shader)
+        for fixed in ("CHASER_BOX[0]", "random(3u)", "SPECIES_OF[0]", "kickSpot(index, 0)", "kickSpot(index + 1u, 0)"):
+            with self.subTest(fixed=fixed):
+                self.assertNotIn(fixed, shader)
+
+    # Equivalence Class: the ball numbers of the draw loop — ball 0 wobbles, and ball k has the kind and the roll of the sprite k - 1
+    def test_a_kicked_ball_takes_the_kind_of_its_kicker(self):
+        shader = render_balls()
+
+        self.assertIn("vec4 ballTexel(int ball, vec2 fragCoord) {", shader)
+        self.assertIn("bool kicked = ball > 0;", shader)
+        self.assertIn("int kind = kicked ? kickedKind(scene, ball - 1) : wobblingKind(changes);", shader)
+        self.assertIn("vec3 state = kicked ? kickedBall(ball - 1) : vec3(wobblingSpot(scene), wobbleAngle());", shader)
 
     # Equivalence Class: 1 to 4 balls; one walker, two walkers and a flyer, a walker and a flyer, two flyers; both platforms — the shader compiles as GLSL 4.30
     @unittest.skipUnless(shutil.which("glslangValidator"), "glslangValidator is not installed")
