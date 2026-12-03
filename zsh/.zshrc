@@ -232,6 +232,11 @@ sprites() {
     print -ru2 -- "usage: sprites [theme|none]"
     return 2
   fi
+  # zf_mv would move the new link into a directory instead of replacing it
+  if [[ -d $link ]]; then
+    print -ru2 -- "sprites: $link is a directory: move it away, then run sprites again"
+    return 1
+  fi
   if [[ -e $link && ! -L $link ]]; then
     print -ru2 -- "sprites: $link is a file, not a link: move it away, then run sprites again"
     return 1

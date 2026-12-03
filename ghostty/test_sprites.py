@@ -172,6 +172,31 @@ class SpritesTest(unittest.TestCase):
         self.assertFalse(self.link.is_symlink())
         self.assertEqual(self.link.read_text(encoding="utf-8"), "mine\n")
 
+    # Equivalence Class: a directory at the link path, or a link to one — exit 1 with any argument, and nothing moves into it
+    def test_a_directory_at_the_link_path_is_kept(self):
+        for case in ("a link to a directory", "a directory"):
+            with self.subTest(case=case):
+                self.make_home()
+                self.link.unlink()
+                if case == "a directory":
+                    self.link.mkdir()
+                    directory = self.link
+                else:
+                    directory = self.shaders / "folder"
+                    directory.mkdir()
+                    self.link.symlink_to("folder")
+                message = f"sprites: {self.link} is a directory: move it away, then run sprites again\n"
+
+                for arguments in ((), ("miffy",), ("none",)):
+                    result = self.sprites(*arguments)
+
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", message))
+                self.assertEqual(os.listdir(directory), [])
+                if case == "a directory":
+                    self.assertFalse(self.link.is_symlink())
+                else:
+                    self.assertEqual(os.readlink(self.link), "folder")
+
     # Boundary Value: two arguments — the usage, exit 2
     def test_two_arguments_print_the_usage(self):
         result = self.sprites("miffy", "pokemon")
