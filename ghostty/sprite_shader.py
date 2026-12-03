@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import http.client
 import os
 import re
@@ -10,6 +11,7 @@ import tempfile
 import tomllib
 import urllib.error
 import urllib.request
+import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -19,8 +21,11 @@ MAX_SIDE = 96
 MAX_FRAMES = 64
 MAX_COLORS = 15
 DEFAULT_SETTINGS = {"scale": 3.0, "opacity": 0.6, "speed": 24.0, "segment": 24.0, "contrast": 3.0}
+BALL_SETTINGS = {"wobble": 11.0, "chase": 9.0, "swap": 300.0}
+SHORTEST_WOBBLE = 3.0
 SPRITE_NAME = re.compile(r"[A-Za-z0-9_]+")
 GENERATION_NAME = re.compile(r"[A-Za-z0-9_-]+")
+BALL_NAME = re.compile(r"[a-z0-9-]+")
 SOURCE_SETTINGS = {
     "repository": (re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"), "a GitHub repository as owner/name"),
     "commit": (re.compile(r"[0-9a-f]{40}"), "a full commit SHA of 40 lowercase hexadecimal digits"),
@@ -44,6 +49,18 @@ GIF_INTERLACE_FLAG = 0x40
 GIF_TRANSPARENCY_FLAG = 0x01
 GIF_DISPOSE_TO_BACKGROUND = 2
 GIF_DISPOSE_TO_PREVIOUS = 3
+MAX_ICON_SIDE = 32
+BALL_CELL = 32
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_INDEXED = 3
+PNG_RGBA = 6
+PNG_BIT_DEPTHS = {PNG_INDEXED: (1, 2, 4, 8), PNG_RGBA: (8,)}
+PNG_FILTER_NONE = 0
+PNG_FILTER_SUB = 1
+PNG_FILTER_UP = 2
+PNG_FILTER_AVERAGE = 3
+PNG_FILTER_PAETH = 4
+OPAQUE_FROM = 128
 
 Color = tuple[int, int, int]
 Pixel = Color | None
@@ -73,6 +90,7 @@ class Theme:
     sprites: str
     group: str
     source: Source | None
+    balls: Source | None = None
 
 
 @dataclass(frozen=True)
@@ -92,6 +110,10 @@ class Config:
     generations: tuple[Generation, ...]
     repository: str | None = None
     commit: str | None = None
+    wobble: float = BALL_SETTINGS["wobble"]
+    chase: float = BALL_SETTINGS["chase"]
+    swap: float = BALL_SETTINGS["swap"]
+    balls: tuple[str, ...] = ()
 
 
 def load_config(path: Path, theme: Theme) -> Config:
@@ -104,10 +126,15 @@ def load_config(path: Path, theme: Theme) -> Config:
 
 def _parse_config(raw: dict, theme: Theme) -> Config:
     settings = dict(DEFAULT_SETTINGS)
+    if theme.balls is not None:
+        settings.update(BALL_SETTINGS)
     source: dict[str, str] = {}
     generations = []
+    balls: tuple[str, ...] = ()
     for key, value in raw.items():
-        if isinstance(value, dict):
+        if theme.balls is not None and key == "balls":
+            balls = _parse_balls(value)
+        elif isinstance(value, dict):
             generations.append(_parse_generation(key, value, theme))
         elif theme.source is None and key in SOURCE_SETTINGS:
             pattern, form = SOURCE_SETTINGS[key]
@@ -124,13 +151,28 @@ def _parse_config(raw: dict, theme: Theme) -> Config:
         raise ShaderError("opacity must be 1 or less")
     if settings["contrast"] < 1:
         raise ShaderError("contrast must be 1 or more")
+    if theme.balls is not None and settings["wobble"] < SHORTEST_WOBBLE:
+        raise ShaderError(f"wobble must be {SHORTEST_WOBBLE:g} or more")
     if not generations:
         raise ShaderError(f"no {theme.group} table")
     if theme.source is None:
         for key, (_, form) in SOURCE_SETTINGS.items():
             if key not in source:
                 raise ShaderError(f"no {key}: set it to {form}")
-    return Config(**settings, generations=tuple(generations), **source)
+    return Config(**settings, generations=tuple(generations), **source, balls=balls)
+
+
+def _parse_balls(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise ShaderError("balls must be a list of item names")
+    for position, item in enumerate(value):
+        if not isinstance(item, str) or not BALL_NAME.fullmatch(item):
+            raise ShaderError(
+                f"balls has {item!r}, and an item name has lowercase letters, digits, and hyphens only"
+            )
+        if item in value[:position]:
+            raise ShaderError(f"balls has {item!r} twice")
+    return tuple(value)
 
 
 def _parse_generation(name: str, table: dict, theme: Theme) -> Generation:
@@ -205,6 +247,23 @@ def fetch_sprites(
         write_atomically(idle_path, idle)
         return walk, idle
     raise ShaderError(f"{name}: not in the sprite source, see the names at {source.page}")
+
+
+def fetch_ball(name: str, cache_dir: Path, download: Callable[[str], bytes | None], source: Source) -> bytes:
+    path = cache_dir / f"{name}.png"
+    if path.is_file():
+        return path.read_bytes()
+    icon = None
+    for url in source.urls:
+        icon = download(url.format(name=name))
+        if icon is not None:
+            break
+    if icon is None:
+        raise ShaderError(f"{name}: not in the item source, see the names at {source.page}")
+    build_ball(name, icon)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    write_atomically(path, icon)
+    return icon
 
 
 def download(url: str) -> bytes | None:
@@ -441,6 +500,182 @@ def _lzw_decode(min_code_size: int, data: bytes, pixel_count: int) -> bytes:
     return bytes(out)
 
 
+def decode_png(data: bytes) -> tuple[int, int, list[Pixel]]:
+    if data[:len(PNG_SIGNATURE)] != PNG_SIGNATURE:
+        raise ShaderError("not a PNG file")
+    try:
+        return _decode_png(data)
+    except (IndexError, struct.error) as error:
+        raise ShaderError("truncated PNG file") from error
+    except zlib.error as error:
+        raise ShaderError("corrupt PNG file") from error
+
+
+def _decode_png(data: bytes) -> tuple[int, int, list[Pixel]]:
+    header = None
+    palette = b""
+    alpha = b""
+    image = bytearray()
+    position = len(PNG_SIGNATURE)
+    while position < len(data):
+        length, kind = struct.unpack_from(">I4s", data, position)
+        body = data[position + 8:position + 8 + length]
+        if len(body) < length:
+            raise ShaderError("truncated PNG file")
+        position += length + 12
+        if kind == b"IHDR":
+            header = _png_header(body)
+        elif kind == b"PLTE":
+            palette = body
+        elif kind == b"tRNS":
+            alpha = body
+        elif kind == b"IDAT":
+            image += body
+        elif kind == b"IEND":
+            break
+    if header is None or not image:
+        raise ShaderError("truncated PNG file")
+
+    width, height, depth, color_type = header
+    bits = depth if color_type == PNG_INDEXED else 32
+    stride = (width * bits + 7) // 8
+    step = max(bits // 8, 1)
+    rows = zlib.decompressobj().decompress(bytes(image), height * (stride + 1))
+    colors = [tuple(palette[start:start + 3]) for start in range(0, len(palette) - 2, 3)]
+    pixels: list[Pixel] = []
+    previous = bytearray(stride)
+    for row in range(height):
+        start = row * (stride + 1)
+        line = bytearray(rows[start + 1:start + 1 + stride])
+        if len(line) < stride:
+            raise ShaderError("truncated PNG file")
+        _undo_png_filter(rows[start], line, previous, step)
+        previous = line
+        for column in range(width):
+            if color_type == PNG_RGBA:
+                red, green, blue, opacity = line[column * 4:column * 4 + 4]
+                pixels.append((red, green, blue) if opacity >= OPAQUE_FROM else None)
+                continue
+            bit = column * depth
+            index = (line[bit // 8] >> (8 - depth - bit % 8)) & ((1 << depth) - 1)
+            if index >= len(colors):
+                raise ShaderError("corrupt PNG file")
+            opaque = index >= len(alpha) or alpha[index] >= OPAQUE_FROM
+            pixels.append(colors[index] if opaque else None)
+    return width, height, pixels
+
+
+def _png_header(body: bytes) -> tuple[int, int, int, int]:
+    width, height, depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", body)
+    if interlace or depth not in PNG_BIT_DEPTHS.get(color_type, ()):
+        raise ShaderError("unsupported PNG format")
+    if not 0 < width <= MAX_ICON_SIDE or not 0 < height <= MAX_ICON_SIDE:
+        raise ShaderError(f"unsupported icon size {width}x{height}")
+    return width, height, depth, color_type
+
+
+def _undo_png_filter(filter_type: int, line: bytearray, previous: bytearray, step: int) -> None:
+    if filter_type > PNG_FILTER_PAETH:
+        raise ShaderError("corrupt PNG file")
+    if filter_type == PNG_FILTER_NONE:
+        return
+    for position in range(len(line)):
+        left = line[position - step] if position >= step else 0
+        up = previous[position]
+        upper_left = previous[position - step] if position >= step else 0
+        if filter_type == PNG_FILTER_SUB:
+            predicted = left
+        elif filter_type == PNG_FILTER_UP:
+            predicted = up
+        elif filter_type == PNG_FILTER_AVERAGE:
+            predicted = (left + up) // 2
+        else:
+            estimate = left + up - upper_left
+            predicted = min((left, up, upper_left), key=lambda candidate: abs(estimate - candidate))
+        line[position] = (line[position] + predicted) & 0xFF
+
+
+def reduce_colors(pixels: Sequence[Pixel], limit: int) -> list[Pixel]:
+    counts: dict[Color, int] = {}
+    for pixel in pixels:
+        if pixel is not None:
+            counts[pixel] = counts.get(pixel, 0) + 1
+    if len(counts) <= limit:
+        return list(pixels)
+
+    groups = [sorted(counts.items())]
+    while len(groups) < limit:
+        position = max(range(len(groups)), key=lambda index: _widest_channel(groups[index])[0])
+        spread, channel = _widest_channel(groups[position])
+        if spread == 0:
+            break
+        group = sorted(groups[position], key=lambda entry: (entry[0][channel], entry[0]))
+        cut = _median_pixel(group)
+        groups[position:position + 1] = [group[:cut], group[cut:]]
+
+    merged: dict[Color, Color] = {}
+    for group in groups:
+        total = sum(count for _, count in group)
+        mean = tuple(
+            (2 * sum(color[channel] * count for color, count in group) + total) // (2 * total)
+            for channel in range(3)
+        )
+        for color, _ in group:
+            merged[color] = mean
+    return [None if pixel is None else merged[pixel] for pixel in pixels]
+
+
+def _widest_channel(group: Sequence[tuple[Color, int]]) -> tuple[int, int]:
+    spreads = []
+    for channel in range(3):
+        values = [color[channel] for color, _ in group]
+        spreads.append(max(values) - min(values))
+    spread = max(spreads)
+    return spread, spreads.index(spread)
+
+
+def _median_pixel(group: Sequence[tuple[Color, int]]) -> int:
+    half = sum(count for _, count in group) / 2
+    running = 0
+    for position, (_, count) in enumerate(group, start=1):
+        running += count
+        if running >= half:
+            return min(position, len(group) - 1)
+    return len(group) - 1
+
+
+@dataclass(frozen=True)
+class Ball:
+    pixels: tuple[int, ...]
+    palette: tuple[Color, ...]
+    box: tuple[int, int, int, int]
+
+
+def build_ball(name: str, png: bytes) -> Ball:
+    try:
+        width, _, decoded = decode_png(png)
+    except ShaderError as error:
+        raise ShaderError(f"{name}: {error}") from error
+    opaque = [(index % width, index // width) for index, pixel in enumerate(decoded) if pixel is not None]
+    if not opaque:
+        raise ShaderError(f"{name}: icon without pixels")
+    left, right, top, bottom = _bounds(opaque)
+    first_column = (BALL_CELL - (right - left + 1)) // 2
+    first_row = (BALL_CELL - (bottom - top + 1)) // 2
+
+    reduced = reduce_colors(decoded, MAX_COLORS)
+    colors: dict[Color, int] = {}
+    cell = [0] * (BALL_CELL * BALL_CELL)
+    for y in range(top, bottom + 1):
+        for x in range(left, right + 1):
+            pixel = reduced[y * width + x]
+            if pixel is not None:
+                index = colors.setdefault(pixel, len(colors) + 1)
+                cell[(first_row + y - top) * BALL_CELL + first_column + x - left] = index
+    box = (first_column, first_column + right - left, first_row, first_row + bottom - top)
+    return Ball(tuple(cell), tuple(colors), box)
+
+
 @dataclass(frozen=True)
 class Species:
     side: int
@@ -503,7 +738,7 @@ const float SEGMENT_FACTOR_SPREAD = 0.5;
 const float LONGEST_WALK_SHARE = 0.9;
 const float BACKGROUND_MATCH = 0.02;
 const float BACKGROUND_MISMATCH = 0.08;
-
+{ball_constants}
 const int SPECIES_OF[SPRITES] = int[SPRITES]({species_of});
 const int SIDE[SPECIES] = int[SPECIES]({sides});
 const int FIRST_WORD[SPECIES] = int[SPECIES]({first_words});
@@ -517,7 +752,7 @@ const vec3 PAL[SPECIES * 16] = vec3[SPECIES * 16](
 const uint PIX[{words}] = uint[{words}](
 {pixels}
 );
-
+{ball_data}
 uint pcgHash(uint value) {{
     uint state = value * 747796405u + 2891336453u;
     uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
@@ -563,7 +798,7 @@ vec3 keepTextReadable(vec3 linearColor) {{
     float backdrop = luminance(linearColor);
     return backdrop > brightest ? linearColor * (brightest / backdrop) : linearColor;
 }}
-
+{ball_functions}
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
     vec4 terminal = texture(iChannel0, fragCoord / iResolution.xy);
     fragColor = terminal;
@@ -572,7 +807,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
     float distanceFromBackground = distance(shown, iBackgroundColor);
     float onBackground = 1.0 - smoothstep(BACKGROUND_MATCH, BACKGROUND_MISMATCH, distanceFromBackground);
     if (onBackground <= 0.0) return;
-
+{ball_draw}
     for (int sprite = 0; sprite < SPRITES; sprite++) {{
         uint id = uint(sprite);
         bool flies = sprite >= WALKERS;
@@ -582,11 +817,11 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
 
         float segment = SEGMENT * (SHORTEST_SEGMENT_FACTOR + SEGMENT_FACTOR_SPREAD * random(id * 31u + 7u));
         float legs = iTime / segment + random(id * 17u + 3u);
-        float leg = floor(legs);
+{chaser_clock}        float leg = floor(legs);
         float progress = legs - leg;
         vec2 from = waypoint(id, uint(leg), range);
         vec2 to = waypoint(id, uint(leg) + 1u, range);
-        float speed = SPEED * SCALE * (flies ? FLY_SPEED_FACTOR : 1.0);
+{chaser_path}        float speed = SPEED * SCALE * (flies ? FLY_SPEED_FACTOR : 1.0);
         float walkShare = min(distance(from, to) / (speed * segment), LONGEST_WALK_SHARE);
         vec2 position = mix(from, to, clamp(progress / max(walkShare, 0.0001), 0.0, 1.0));
         if (flies) position.y += sin(iTime * HOVER_RATE + float(sprite) * HOVER_PHASE) * HOVER_AMPLITUDE * SCALE;
@@ -611,13 +846,316 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
 """
 
 
+BALL_CONSTANTS = """
+const int BALLS = {balls};
+const int KICKERS = {kickers};
+const float WOBBLE = {wobble};
+const float CHASE = {chase};
+const int SCENE_CHANGES = {scene_changes};
+const float WOBBLE_START = {wobble_start};
+const float CHASE_START = {chase_start};
+const uint BALL_SEED = {seed}u;
+const int BLOCK_LEFT = {block_left};
+const int BLOCK_TOP = {block_top};
+const int BLOCK_WIDTH = {block_width};
+const int BLOCK_HEIGHT = {block_height};
+const int BALL_WORDS = {ball_words};
+const vec4 SHARED_BOX = {shared_box};
+const vec4 CHASER_BOX[KICKERS] = vec4[KICKERS]({chaser_boxes});
+
+const float BALL_CELL = 32.0;
+const float SWINGS = 3.0;
+const float SWING = 0.7;
+const float SWING_MOVING_SHARE = 0.6;
+const float SWING_ANGLE = 0.32;
+const float BLINK = 0.2;
+const float ROLL_SPEED_FACTOR = 2.5;
+const float SHORTEST_ROLL = 0.35;
+const float SEAT_GAP = 2.0;
+const float PART_GAP = 0.75;
+const float PART_GAP_SHARE = 0.4;
+const float RIM = 0.5;
+const float RIM_SHARE = 0.2;
+const float PI = 3.14159265;
+"""
+
+BALL_DATA = """
+const int BALL_ORDER[BALLS] = int[BALLS]({order});
+const int BALL_PLACE[BALLS] = int[BALLS]({place});
+
+const vec4 BALL_BOX[BALLS] = vec4[BALLS](
+{boxes}
+);
+
+const vec3 BALL_PAL[BALLS * 16] = vec3[BALLS * 16](
+{palette}
+);
+
+const uint BALL_PIX[BALLS * BALL_WORDS] = uint[BALLS * BALL_WORDS](
+{pixels}
+);
+"""
+
+BALL_FUNCTIONS = """
+int ballChanges() {
+    return int(floor((iTime + WOBBLE_START - SWINGS * SWING) / WOBBLE)) + 1;
+}
+
+float sinceBallChange() {
+    return mod(iTime + WOBBLE_START - SWINGS * SWING, WOBBLE);
+}
+
+int kickedKind(int scene, int kicker) {
+    int first = int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0x51u) % uint(BALLS));
+    if (kicker == 0 || BALLS < 2) return first;
+    int other = int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0xA7u) % uint(max(BALLS - 1, 1)));
+    return other >= first ? other + 1 : other;
+}
+
+int wobblingKind(int changes) {
+    int scene = changes / SCENE_CHANGES;
+    int left = BALLS - KICKERS;
+    if (left < 1) return kickedKind(scene, 0);
+    int place = changes % left;
+    int a = BALL_PLACE[kickedKind(scene, 0)];
+    int b = BALL_PLACE[kickedKind(scene, KICKERS - 1)];
+    if (place >= min(a, b)) place++;
+    if (KICKERS > 1 && place >= max(a, b)) place++;
+    return BALL_ORDER[place];
+}
+
+vec2 ballSpot(int part, uint seed) {
+    float cell = BALL_CELL * SCALE;
+    vec2 range = max(iResolution.xy - vec2(cell), vec2(1.0));
+    vec2 unit = vec2(random(seed), random(seed ^ 0xC2B2AE35u));
+    bool wide = range.x >= range.y;
+    float along = wide ? range.x : range.y;
+    float across = wide ? range.y : range.x;
+    float size = along / float(KICKERS + 1);
+    float gap = min(cell * PART_GAP, size * PART_GAP_SHARE);
+    float rim = min(cell * RIM, size * RIM_SHARE);
+    float crossRim = min(cell * RIM, across * RIM_SHARE);
+    int place = (wide || !Y_DOWN) ? part : KICKERS - part;
+    float start = float(place) * size + (place == 0 ? rim : gap);
+    float end = float(place + 1) * size - (place == KICKERS ? rim : gap);
+    float a = start + unit.x * max(end - start, 0.0);
+    float c = crossRim + unit.y * max(across - 2.0 * crossRim, 0.0);
+    return wide ? vec2(a, c) : vec2(c, a);
+}
+
+vec2 wobblingSpot(int scene) {
+    return ballSpot(0, pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0x1F3Du));
+}
+
+vec2 kickSpot(uint index, int kicker) {
+    return ballSpot(kicker + 1, pcgHash(index * 0x27D4EB2Fu + BALL_SEED + 0x165667B1u + uint(kicker) * 0x9E3779B1u));
+}
+
+vec2 chaseSeat(uint index, vec2 range, int kicker) {
+    vec2 spot = kickSpot(index, kicker);
+    float away = kickSpot(index + 1u, kicker).x >= spot.x ? -1.0 : 1.0;
+    float side = float(SIDE[SPECIES_OF[kicker]]);
+    vec4 body = CHASER_BOX[kicker];
+    float reach = (SHARED_BOX.y - SHARED_BOX.x + body.y - body.x) * 0.5 + 1.0 + SEAT_GAP;
+    float ballCentre = spot.x + (SHARED_BOX.x + SHARED_BOX.y + 1.0) * 0.5 * SCALE;
+    float bodyCentre = (body.x + body.y + 1.0) * 0.5 * SCALE;
+    float ballFloor = BALL_CELL - 1.0 - SHARED_BOX.w;
+    float bodyFloor = side - 1.0 - body.w;
+    float lift = Y_DOWN ? BALL_CELL - ballFloor - side + bodyFloor : ballFloor - bodyFloor;
+    return clamp(vec2(ballCentre + away * reach * SCALE - bodyCentre, spot.y + lift * SCALE), vec2(0.0), range);
+}
+
+float chaseLegs(int kicker) {
+    return (iTime + CHASE_START) / CHASE + random(uint(kicker) * 17u + 3u);
+}
+
+float kickTime(uint leg, vec2 range, int kicker) {
+    float speed = SPEED * SCALE * (kicker < WALKERS ? 1.0 : FLY_SPEED_FACTOR);
+    float span = distance(chaseSeat(leg, range, kicker), chaseSeat(leg + 1u, range, kicker));
+    float walkShare = min(span / (speed * CHASE), LONGEST_WALK_SHARE);
+    return (float(leg) - random(uint(kicker) * 17u + 3u) + walkShare) * CHASE - CHASE_START;
+}
+
+vec3 rollFrom(uint index, float elapsed, float untilNextKick, int kicker) {
+    vec2 start = kickSpot(index, kicker);
+    vec2 end = kickSpot(index + 1u, kicker);
+    float span = distance(start, end);
+    float duration = min(max(span / (SPEED * SCALE * ROLL_SPEED_FACTOR), SHORTEST_ROLL), untilNextKick);
+    float progress = clamp(elapsed / duration, 0.0, 1.0);
+    float eased = 1.0 - (1.0 - progress) * (1.0 - progress);
+    float turns = max(floor(span / (PI * (SHARED_BOX.y - SHARED_BOX.x + 1.0) * SCALE) + 0.5), 1.0);
+    return vec3(mix(start, end, eased), (end.x >= start.x ? 1.0 : -1.0) * turns * 2.0 * PI * eased);
+}
+
+vec3 kickedBall(int kicker) {
+    vec2 range = max(iResolution.xy - vec2(float(SIDE[SPECIES_OF[kicker]]) * SCALE), vec2(1.0));
+    uint leg = uint(floor(chaseLegs(kicker)));
+    float kicked = kickTime(leg, range, kicker);
+    if (iTime >= kicked) {
+        return rollFrom(leg + 1u, iTime - kicked, kickTime(leg + 1u, range, kicker) - kicked, kicker);
+    }
+    float before = kickTime(leg - 1u, range, kicker);
+    return rollFrom(leg, iTime - before, kicked - before, kicker);
+}
+
+float wobbleAngle() {
+    float swing = mod(iTime + WOBBLE_START, WOBBLE) / SWING;
+    float part = fract(swing) / SWING_MOVING_SHARE;
+    return swing < SWINGS && part < 1.0 ? SWING_ANGLE * sin(part * 2.0 * PI) : 0.0;
+}
+
+float wobblingBlink() {
+    float since = sinceBallChange();
+    return smoothstep(0.0, BLINK, min(since, WOBBLE - since));
+}
+
+float kickedBlink() {
+    float since = sinceBallChange();
+    bool changed = since < WOBBLE * 0.5;
+    if ((ballChanges() + (changed ? 0 : 1)) % SCENE_CHANGES != 0) return 1.0;
+    return smoothstep(0.0, BLINK, changed ? since : WOBBLE - since);
+}
+
+uint ballIndex(int kind, int x, int y) {
+    x -= BLOCK_LEFT;
+    y -= BLOCK_TOP;
+    if (x < 0 || y < 0 || x >= BLOCK_WIDTH || y >= BLOCK_HEIGHT) return 0u;
+    int pixel = y * BLOCK_WIDTH + x;
+    return (BALL_PIX[kind * BALL_WORDS + (pixel >> 3)] >> uint((pixel & 7) * 4)) & 15u;
+}
+
+vec4 ballTexel(int ball, vec2 fragCoord) {
+    bool kicked = ball > 0;
+    int changes = ballChanges();
+    int scene = changes / SCENE_CHANGES;
+    vec3 state = kicked ? kickedBall(ball - 1) : vec3(wobblingSpot(scene), wobbleAngle());
+    vec2 local = (fragCoord - floor(state.xy)) / SCALE;
+    if (local.x < 0.0 || local.y < 0.0 || local.x >= BALL_CELL || local.y >= BALL_CELL) return vec4(0.0);
+    int kind = kicked ? kickedKind(scene, ball - 1) : wobblingKind(changes);
+    vec4 box = BALL_BOX[kind];
+    vec2 pivot = kicked ? vec2(BALL_CELL * 0.5) : vec2((box.x + box.y + 1.0) * 0.5, box.w + 1.0);
+    vec2 arm = vec2(local.x, Y_DOWN ? local.y : BALL_CELL - local.y) - pivot;
+    float c = cos(state.z);
+    float s = sin(state.z);
+    vec2 source = pivot + vec2(arm.x * c + arm.y * s, arm.y * c - arm.x * s);
+    uint index = ballIndex(kind, int(floor(source.x)), int(floor(source.y)));
+    if (index == 0u) return vec4(0.0);
+    return vec4(BALL_PAL[kind * 16 + int(index)], kicked ? kickedBlink() : wobblingBlink());
+}
+"""
+
+BALL_DRAW = """
+    for (int ball = 0; ball <= KICKERS; ball++) {
+        vec4 texel = ballTexel(ball, fragCoord);
+        if (texel.a <= 0.0) continue;
+        vec3 blended = keepTextReadable(toLinear(mix(shown, texel.rgb, OPACITY * onBackground * texel.a)));
+        fragColor.rgb = LINEAR ? blended : toEncoded(blended);
+    }
+"""
+
+CHASER_CLOCK = """        if (sprite < KICKERS) {
+            segment = CHASE;
+            legs = chaseLegs(sprite);
+        }
+"""
+
+CHASER_PATH = """        if (sprite < KICKERS) {
+            from = chaseSeat(uint(leg), range, sprite);
+            to = chaseSeat(uint(leg) + 1u, range, sprite);
+        }
+"""
+
+NO_BALLS = {
+    "ball_constants": "",
+    "ball_data": "",
+    "ball_functions": "",
+    "ball_draw": "",
+    "chaser_clock": "",
+    "chaser_path": "",
+}
+
+Box = tuple[int, int, int, int]
+
+
+def ball_order(generation: str, names: Sequence[str]) -> list[int]:
+    keys = [hashlib.sha256(f"{generation}:{name}".encode()).digest() for name in names]
+    return sorted(range(len(names)), key=lambda index: (keys[index], index))
+
+
+def idle_box(species: Species) -> Box:
+    side = species.side
+    opaque = [(index % side, index // side) for frame in species.idle for index, value in enumerate(frame) if value]
+    return _bounds(opaque) if opaque else (0, side - 1, 0, side - 1)
+
+
+def _bounds(points: Sequence[tuple[int, int]]) -> Box:
+    columns = [x for x, _ in points]
+    rows = [y for _, y in points]
+    return min(columns), max(columns), min(rows), max(rows)
+
+
+def _render_balls(
+    generation: Generation, kickers: Sequence[Species], config: Config, balls: Mapping[str, Ball]
+) -> dict[str, str]:
+    kinds = [balls[name] for name in config.balls]
+    left = min(kind.box[0] for kind in kinds)
+    right = max(kind.box[1] for kind in kinds)
+    top = min(kind.box[2] for kind in kinds)
+    bottom = max(kind.box[3] for kind in kinds)
+    palette: list[Color] = []
+    words: list[int] = []
+    for kind in kinds:
+        palette += [(0, 0, 0), *kind.palette, *[(0, 0, 0)] * (MAX_COLORS - len(kind.palette))]
+        block = [kind.pixels[y * BALL_CELL + x] for y in range(top, bottom + 1) for x in range(left, right + 1)]
+        words += pack_frames([block])
+    seed = zlib.crc32(generation.name.encode())
+    order = ball_order(generation.name, config.balls)
+    constants = BALL_CONSTANTS.format(
+        balls=len(kinds),
+        kickers=len(kickers),
+        wobble=repr(config.wobble),
+        chase=repr(config.chase),
+        scene_changes=max(1, int(config.swap / config.wobble + 0.5)),
+        wobble_start=repr(round(seed % 1000 / 1000 * config.wobble, 4)),
+        chase_start=repr(2 * config.chase),
+        seed=seed,
+        block_left=left,
+        block_top=top,
+        block_width=right - left + 1,
+        block_height=bottom - top + 1,
+        ball_words=len(words) // len(kinds),
+        shared_box=_glsl_box((left, right, top, bottom)),
+        chaser_boxes=", ".join(_glsl_box(idle_box(kicker)) for kicker in kickers),
+    )
+    data = BALL_DATA.format(
+        order=_glsl_list(order),
+        place=_glsl_list(order.index(kind) for kind in range(len(kinds))),
+        boxes=",\n".join(f"    {_glsl_box(kind.box)}" for kind in kinds),
+        palette=_glsl_colors(palette),
+        pixels=_glsl_words(words),
+    )
+    return {
+        "ball_constants": constants,
+        "ball_data": data,
+        "ball_functions": BALL_FUNCTIONS,
+        "ball_draw": BALL_DRAW,
+        "chaser_clock": CHASER_CLOCK,
+        "chaser_path": CHASER_PATH,
+    }
+
+
 def render_shader(
-    generation: Generation, species: Mapping[str, Species], config: Config, platform: Platform, theme: Theme
+    generation: Generation,
+    species: Mapping[str, Species],
+    config: Config,
+    platform: Platform,
+    theme: Theme,
+    balls: Mapping[str, Ball] | None = None,
 ) -> str:
     sprites = generation.walk + generation.fly
     names = list(dict.fromkeys(sprites))
     first_words = []
-    palette = []
+    palette: list[Color] = []
     words: list[int] = []
     first_word_of: dict[tuple[int, ...], int] = {}
     for name in names:
@@ -627,11 +1165,12 @@ def render_shader(
             first_word_of[packed] = len(words)
             words.extend(packed)
         first_words.append(first_word_of[packed])
-        unused = [(0, 0, 0)] * (MAX_COLORS - len(entry.palette))
-        for color in ((0, 0, 0), *entry.palette, *unused):
-            palette.append("    vec3({:.4f}, {:.4f}, {:.4f})".format(*(part / 255 for part in color)))
-    rows = [", ".join(f"0x{word:08X}u" for word in words[start:start + 8]) for start in range(0, len(words), 8)]
+        palette += [(0, 0, 0), *entry.palette, *[(0, 0, 0)] * (MAX_COLORS - len(entry.palette))]
+    ball_parts = NO_BALLS
+    if config.balls:
+        ball_parts = _render_balls(generation, [species[name] for name in sprites[:2]], config, balls or {})
     return SHADER_TEMPLATE.format(
+        **ball_parts,
         theme=theme.name,
         species=len(names),
         sprites=len(sprites),
@@ -648,14 +1187,27 @@ def render_shader(
         first_words=_glsl_list(first_words),
         walk_frames=_glsl_list(len(species[name].walk) for name in names),
         idle_frames=_glsl_list(len(species[name].idle) for name in names),
-        palette=",\n".join(palette),
+        palette=_glsl_colors(palette),
         words=len(words),
-        pixels=",\n".join(f"    {row}" for row in rows),
+        pixels=_glsl_words(words),
     )
 
 
 def _glsl_list(values: Iterable[int]) -> str:
     return ", ".join(str(value) for value in values)
+
+
+def _glsl_colors(colors: Iterable[Color]) -> str:
+    return ",\n".join("    vec3({:.4f}, {:.4f}, {:.4f})".format(*(part / 255 for part in color)) for color in colors)
+
+
+def _glsl_words(words: Sequence[int]) -> str:
+    rows = [", ".join(f"0x{word:08X}u" for word in words[start:start + 8]) for start in range(0, len(words), 8)]
+    return ",\n".join(f"    {row}" for row in rows)
+
+
+def _glsl_box(box: Box) -> str:
+    return "vec4({:.1f}, {:.1f}, {:.1f}, {:.1f})".format(*box)
 
 
 def write_shaders(shaders: Mapping[str, str], out_dir: Path, theme: Theme) -> None:
@@ -677,6 +1229,11 @@ def default_cache_dir(theme: Theme, commit: str) -> Path:
     return Path(cache_home) / "dotfiles" / f"{theme.name}-sprites" / commit
 
 
+def default_ball_cache_dir(theme: Theme, commit: str) -> Path:
+    cache_home = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(cache_home) / "dotfiles" / f"{theme.name}-items" / commit
+
+
 def main(
     argv: Sequence[str] | None,
     theme: Theme,
@@ -688,6 +1245,7 @@ def main(
     parser.add_argument("--config", type=Path, default=Path(__file__).with_name(f"{theme.name}.toml"))
     parser.add_argument("--out-dir", type=Path, default=Path.home() / ".config" / "ghostty" / "shaders")
     parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument("--ball-cache-dir", type=Path)
     arguments = parser.parse_args(argv)
     try:
         config = load_config(arguments.config, theme)
@@ -699,10 +1257,20 @@ def main(
             name for generation in config.generations for name in generation.walk + generation.fly
         ))
         with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
-            sprites = list(pool.map(lambda name: fetch_sprites(name, cache_dir, fetch, source), names))
+            sprite_jobs = pool.map(lambda name: fetch_sprites(name, cache_dir, fetch, source), names)
+            icon_jobs: Iterable[bytes] = ()
+            if config.balls:
+                ball_fetch = download or theme.balls.download
+                ball_cache_dir = arguments.ball_cache_dir or default_ball_cache_dir(theme, theme.balls.commit)
+                icon_jobs = pool.map(
+                    lambda name: fetch_ball(name, ball_cache_dir, ball_fetch, theme.balls), config.balls
+                )
+            sprites = list(sprite_jobs)
+            icons = list(icon_jobs)
         species = {name: build_species(name, *gifs) for name, gifs in zip(names, sprites)}
+        balls = {name: build_ball(name, icon) for name, icon in zip(config.balls, icons)}
         shaders = {
-            generation.name: render_shader(generation, species, config, platform, theme)
+            generation.name: render_shader(generation, species, config, platform, theme, balls)
             for generation in config.generations
         }
         write_shaders(shaders, arguments.out_dir, theme)

@@ -255,6 +255,32 @@ class SpritesTest(unittest.TestCase):
         self.assertEqual(missing, 0)
         self.assertEqual(os.readlink(self.link), "pokemon.glsl")
 
+    def add_pokeball(self):
+        for name in ("pokeball-gen1-a", "pokeball-gen1-b"):
+            (self.shaders / f"{name}.glsl").write_text("// shader\n", encoding="utf-8")
+        (self.shaders / "pokeball.glsl").symlink_to("pokeball-gen1-a.glsl")
+
+    # Equivalence Class: the Poké Ball theme with its link and its shaders — sprites pokeball points the link at it
+    def test_pokeball_is_a_theme_once_its_link_reaches_a_shader(self):
+        self.add_pokeball()
+
+        result = self.sprites("pokeball")
+
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(os.readlink(self.link), "pokeball.glsl")
+
+    # Equivalence Class: a shell that Ghostty starts, with three themes — the link of each theme that has another shader points at that one, the link of a theme with one shader stays, and so does sprites.glsl
+    def test_a_new_shell_moves_each_theme_to_another_shader(self):
+        self.add_pokeball()
+
+        result = self.zsh(zshrc_functions("_zshrc_ghostty_shaders") + "_zshrc_ghostty_shaders\n")
+
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual(os.path.basename(os.readlink(self.shaders / "pokemon.glsl")), "pokemon-gen2.glsl")
+        self.assertEqual(os.path.basename(os.readlink(self.shaders / "pokeball.glsl")), "pokeball-gen1-b.glsl")
+        self.assertEqual(os.readlink(self.shaders / "miffy.glsl"), "miffy-party.glsl")
+        self.assertEqual(os.readlink(self.link), "pokemon.glsl")
+
 
 if __name__ == "__main__":
     unittest.main()

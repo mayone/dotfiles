@@ -18,6 +18,7 @@ main() {
     link_config "$GHOSTTY_DIR/linux.ghostty" "$CONFIG_DIR/linux.ghostty"
   fi
   generate_shaders "Pokémon" pokemon_shader.py
+  generate_shaders "Poké Ball" pokeball_shader.py
   generate_shaders "Miffy" miffy_shader.py
   link_default_sprites
 }

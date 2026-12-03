@@ -1,0 +1,133 @@
+# The Poké Ball background of Ghostty: three Pokémon and three Poké Balls
+# behind the text. ghostty/apply.sh runs ghostty/pokeball_shader.py, which
+# reads this file and writes one shader for each table below to
+# ~/.config/ghostty/shaders, and `sprites pokeball` in zsh/.zshrc shows them.
+# After a change, run ghostty/apply.sh again and reload the Ghostty config.
+
+# Screen pixels for each sprite pixel: at 3, a sprite of 32 pixels is 96 wide.
+# A whole number keeps the pixels sharp
+scale = 3
+
+# How much of a sprite covers the background: 1 is the full color
+opacity = 0.6
+
+# The lowest contrast between the default text and a Pokémon or a ball behind
+# it, as a WCAG contrast ratio. A sprite color that is too bright for it gets
+# darker. 3 keeps the text readable, and 1 lets a sprite be as bright as the
+# text. A light theme, with text darker than the background, keeps all colors
+contrast = 3
+
+# Sprite pixels that a walking Pokémon moves each second. A flying one moves
+# 1.5 times as fast
+speed = 24
+
+# Seconds from the start of one walk to the start of the next, for a Pokémon
+# that kicks no ball. Each one varies it between 0.75 and 1.25 times: it walks
+# to a random point, then rests there for the remainder
+segment = 24
+
+# The Poké Balls behind the Pokémon. The first two Pokémon of each table kick
+# one ball each and run after it. One more ball wobbles three times and then
+# turns into another kind of this list, in an order that each table shuffles
+# in its own way. The balls on the screen are of different kinds: with three
+# names or fewer the wobbling ball stays one kind, and with fewer than three
+# some balls are the same kind. A name is a file of sprites/items, without
+# .png, of the commit that ghostty/pokeball_shader.py pins. This list has
+# every name, and the page of that directory on github.com shows only the
+# first 1000 files:
+# https://api.github.com/repos/PokeAPI/sprites/git/trees/97d1af6e69e0ca7b988526c1722d4e7f63ab5790:sprites/items
+# An icon can be 32 pixels wide and high. One with more than 15 colors is
+# reduced to 15: the names that start with "la" are the balls of Hisui, which
+# are full-color pictures. An empty list, or no list, turns the balls off
+balls = [
+  "poke-ball", "great-ball", "ultra-ball", "master-ball", "safari-ball",
+  "fast-ball", "level-ball", "lure-ball", "heavy-ball", "love-ball",
+  "friend-ball", "moon-ball", "sport-ball", "net-ball", "dive-ball",
+  "nest-ball", "repeat-ball", "timer-ball", "luxury-ball", "premier-ball",
+  "dusk-ball", "heal-ball", "quick-ball", "cherish-ball", "park-ball",
+  "dream-ball", "beast-ball",
+  "lapoke-ball", "lagreat-ball", "laultra-ball", "laheavy-ball", "laleaden-ball",
+  "lagigaton-ball", "lafeather-ball", "lawing-ball", "lajet-ball", "laorigin-ball",
+  "lastrange-ball",
+]
+
+# Seconds from one wobble to the next, at least 3: the three swings and the
+# change of kind take 2.3 seconds
+wobble = 11
+
+# Seconds from one kick to the next: a Pokémon that kicks walks to its ball,
+# kicks it away, and rests for the remainder
+chase = 9
+
+# Seconds until the wobbling ball moves to another place and kinds are drawn
+# again for the kicked balls, which can be the same ones. Both happen when the
+# wobbling ball changes its kind, so the time is a whole number of wobbles
+swap = 300
+
+# One table for each group of Pokémon: zsh/.zshrc points Ghostty at another
+# one for each new window, tab, and split. The first two Pokémon of a table,
+# `walk` before `fly`, kick the balls. `walk` Pokémon walk. `fly` Pokémon also
+# hover up and down. A name can repeat. It is a directory under gen1 to gen5 of
+# the commit that ghostty/pokemon_shader.py pins:
+# https://github.com/jakobhoeg/vscode-pokemon/tree/bc761cd4582d5d22072c42bd00f9f18900d464aa/media
+# The groups are the generations of ghostty/pokemon.toml, each cut into three
+[gen1-a]
+walk = ["pikachu", "bulbasaur"]
+fly = ["butterfree"]
+
+[gen1-b]
+walk = ["charmander", "squirtle"]
+fly = ["pidgeot"]
+
+[gen1-c]
+walk = ["eevee", "snorlax"]
+fly = ["zubat"]
+
+[gen2-a]
+walk = ["chikorita", "cyndaquil"]
+fly = ["hoothoot"]
+
+[gen2-b]
+walk = ["totodile", "pichu"]
+fly = ["crobat"]
+
+[gen2-c]
+walk = ["togepi", "wooper"]
+fly = ["lugia"]
+
+[gen3-a]
+walk = ["treecko", "torchic"]
+fly = ["swablu"]
+
+[gen3-b]
+walk = ["mudkip", "skitty"]
+fly = ["taillow"]
+
+[gen3-c]
+walk = ["spheal", "wynaut"]
+fly = ["rayquaza"]
+
+[gen4-a]
+walk = ["turtwig", "chimchar"]
+fly = ["starly"]
+
+[gen4-b]
+walk = ["piplup", "bidoof"]
+fly = ["drifloon"]
+
+[gen4-c]
+walk = ["shinx", "munchlax"]
+fly = ["togekiss"]
+
+# The source has 69 of the gen5 Pokémon, without the three starters
+[gen5-a]
+walk = ["axew", "zorua"]
+fly = ["woobat"]
+
+[gen5-b]
+walk = ["minccino", "cubchoo"]
+fly = ["ducklett"]
+
+[gen5-c]
+walk = ["scraggy", "audino"]
+fly = ["emolga"]

@@ -1,4 +1,6 @@
+import base64
 import contextlib
+import dataclasses
 import http.server
 import io
 import os
@@ -10,6 +12,7 @@ import tempfile
 import threading
 import tracemalloc
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -31,7 +34,15 @@ POKEMON_SOURCE = sprite_shader.Source(
     page=f"https://github.com/jakobhoeg/vscode-pokemon/tree/{COMMIT}/media",
     download=sprite_shader.download,
 )
-THEME = sprite_shader.Theme("pokemon", "Pokémon", "Pokémon", "Pokémon", "generation", POKEMON_SOURCE)
+ITEM_COMMIT = "97d1af6e69e0ca7b988526c1722d4e7f63ab5790"
+ITEMS = f"https://raw.githubusercontent.com/PokeAPI/sprites/{ITEM_COMMIT}/sprites/items"
+BALL_SOURCE = sprite_shader.Source(
+    commit=ITEM_COMMIT,
+    urls=(f"{ITEMS}/{{name}}.png",),
+    page=f"https://api.github.com/repos/PokeAPI/sprites/git/trees/{ITEM_COMMIT}:sprites/items",
+    download=sprite_shader.download,
+)
+THEME = sprite_shader.Theme("pokemon", "Pokémon", "Pokémon", "Pokémon", "generation", POKEMON_SOURCE, BALL_SOURCE)
 OTHER = sprite_shader.Theme("miffy", "Miffy", "character", "characters", "group", POKEMON_SOURCE)
 GITHUB = sprite_shader.Theme("miffy", "Miffy", "character", "characters", "group", None)
 SHA = "a" * 40
@@ -165,6 +176,93 @@ def varied(side, colors):
         state = (state * 1103515245 + 12345) % (1 << 31)
         pixels.append((state >> 16) % colors)
     return pixels
+
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNGS_WRITTEN_BY_FFMPEG = {
+    "sub": (
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAACXBIWXMAAAAAAAAAAQCEeRdzAAABE0lEQVR4nAEIAff+AdwEZf9D"
+        "qbgAuziPAER6ZwBbDeoAhq2yAB7r/QAA/n8AAXhzOv9n7HQAKfojADG3+gBcpQEAlFwzAI1RLwCGlwcAAUuUKP++6BwA+eJSALGM"
+        "1wAhQxQAlYJfAB6dvABghpoAASxgyf/IGS0ArHKdAER3fwApaaEACJ+3AFNQJAAMTrgAAfPOs/8FAioAwyiCAGn6cwD0lSkAbzO5"
+        "AKvr5wALa+EAAXjWf//1IpIAvIaCAKKUMgADSCwASL7mAKbshADdYZYAAZRxxP8Y+eUAGAseAG7DOwDTAyoAFcG/AMTTfQACrVQA"
+        "AR6XG//tBqMAWDbUAEwMEADoRKMAVLrCAIUiUQD60J8AK21kZkgHMGkAAAAASUVORK5CYII="
+    ),
+    "up": (
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAACXBIWXMAAAAAAAAAAQCEeRdzAAABE0lEQVR4nAEIAff+AdwEZf9D"
+        "qbgAuziPAER6ZwBbDeoAhq2yAB7r/QAA/n8AApxv1QDAspEALnQlABuxuAAcSc8AKvhQAJleggAf9woAAtMh7gAqHZYA+gXFAHra"
+        "ogA/eLUAQJ7hANHqbgCr2QEAAuHMoQDr/bIAno39ADF4pQA5njIArLuKAOFu8gCNNhAAAsdu6gAEV+cAGw3MAECQwAALvEgAclBK"
+        "AMrrDQDJCDYAAoUIzAB1KDQAboY0AKcg8wC20/YAj14jAIpfwABcVXUAAhybRQA/cpgAm/c0AGcmPQA34TsABOQUACLLDQBHF8sA"
+        "AoomVwBfMxUAn17LAH2noACS6BkA0eEcAJIw8ACKUzsApEFfY33Q64cAAAAASUVORK5CYII="
+    ),
+    "average": (
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAACXBIWXMAAAAAAAAAAQCEeRdzAAABE0lEQVR4nAEIAff+AdwEZf9D"
+        "qbgAuziPAER6ZwBbDeoAhq2yAB7r/QAA/n8AAwpxCICUz4MALLckACa0WQA8d+gAX6pCAJNYWQDTxwkAAw9bC4B0A9kA+vQMAJaz"
+        "vQAwXuUA65AgAPjEFQCGMM4AAwcWtYDaC3AAJYDNADt4kgAxhGoA2q2hABpfCwDNQuQAA92eT4AFLQkA7xunAFVFmgAAqTkAcUIC"
+        "ALvr+gDqugwAA/9vJoC1JWMAlYZbAKVaEwBdDhEAbI4FAJimogAdW4YAA1gGhYAstj8AWgEpAGv1PACF8rMADdNqAHNPxQAl4hAA"
+        "A9RfuYCmHVwA/ErQAGVaWAA9lt4Ak05vAIwpIQDCEm0A40VcHbKvNy0AAAAASUVORK5CYII="
+    ),
+    "paeth": (
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAACXBIWXMAAAAAAAAAAQCEeRdzAAABE0lEQVR4nAEIAff+AdwEZf9D"
+        "qbgAuziPAER6ZwBbDeoAhq2yAB7r/QAA/n8ABJxv1QDAspEAKawjADG3uAAcpc8AKqVQAJleLwCGlwoABNMh7gAqCZYA+uJSAHra"
+        "1wAhQxQA1J4UANGdbgCr2ZoABOHMoQDrGS0ArI2dADF3pQApnqEACJ+KAFNuJACNNhAABMdu6gAEAucAGw3MAECQwAALlSkAb1AB"
+        "AKvr5wALCDYABIUIzAD1Il4AvIaCAKeU8wADSPYASJEjAKbspwDdYZYABBybRQAY+SoAVwseAGcmOwDT4SoAFeS/ACLTDQAkrcsA"
+        "BIomVwDtBqMAWDbLAH1qoADoRKMAVOEcAIUwUQD6ADsAnBFcQUaBKccAAAAASUVORK5CYII="
+    ),
+}
+
+
+def png_chunk(kind, body):
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+
+def png_filter(filter_type, line, previous, step):
+    out = bytearray()
+    for position, value in enumerate(line):
+        left = line[position - step] if position >= step else 0
+        up = previous[position]
+        upper_left = previous[position - step] if position >= step else 0
+        if filter_type == 1:
+            predicted = left
+        elif filter_type == 2:
+            predicted = up
+        elif filter_type == 3:
+            predicted = (left + up) // 2
+        elif filter_type == 4:
+            estimate = left + up - upper_left
+            predicted = min((left, up, upper_left), key=lambda candidate: abs(estimate - candidate))
+        else:
+            predicted = 0
+        out.append((value - predicted) & 0xFF)
+    return bytes(out)
+
+
+def make_png(
+    width, height, rows, *, color_type=3, depth=8, palette=(), alpha=None, filters=None, interlace=0, idat_parts=1
+):
+    lines = []
+    for row in rows:
+        if color_type == 3:
+            bits = "".join(format(index, f"0{depth}b") for index in row)
+            bits += "0" * (-len(bits) % 8)
+            lines.append(bytes(int(bits[start:start + 8], 2) for start in range(0, len(bits), 8)))
+        else:
+            lines.append(b"".join(value.to_bytes(depth // 8, "big") for sample in row for value in sample))
+    step = 1 if color_type == 3 else len(rows[0][0]) * depth // 8
+    raw = bytearray()
+    previous = bytes(len(lines[0])) if lines else b""
+    for filter_type, line in zip(filters or [0] * len(lines), lines):
+        raw += bytes([filter_type]) + png_filter(filter_type, line, previous, step)
+        previous = line
+    compressed = zlib.compress(bytes(raw))
+    part = -(-len(compressed) // idat_parts)
+    out = PNG_SIGNATURE + png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, color_type, 0, 0, interlace))
+    if palette:
+        out += png_chunk(b"PLTE", b"".join(bytes(color) for color in palette))
+    if alpha is not None:
+        out += png_chunk(b"tRNS", bytes(alpha))
+    for start in range(0, len(compressed), part):
+        out += png_chunk(b"IDAT", compressed[start:start + part])
+    return out + png_chunk(b"IEND", b"")
 
 
 class DecodeGifTest(unittest.TestCase):
@@ -672,6 +770,78 @@ class LoadConfigTest(unittest.TestCase):
         self.assertIsNone(config.repository)
         self.assertIsNone(config.commit)
 
+    # Equivalence Class: a list of balls and the three ball settings — the names in file order, and the values
+    def test_ball_settings_load(self):
+        config = self.load(
+            'wobble = 12\nchase = 8.5\nswap = 120\nballs = ["poke-ball", "lapoke-ball", "ball-2"]\n'
+            '[kanto]\nwalk = ["pikachu"]\n'
+        )
+
+        self.assertEqual((config.wobble, config.chase, config.swap), (12.0, 8.5, 120.0))
+        self.assertEqual(config.balls, ("poke-ball", "lapoke-ball", "ball-2"))
+
+    # Equivalence Class: no ball settings — wobble 11, chase 9, swap 300, no balls
+    def test_missing_ball_settings_take_the_defaults(self):
+        config = self.load('[kanto]\nwalk = ["pikachu"]\n')
+
+        self.assertEqual((config.wobble, config.chase, config.swap, config.balls), (11.0, 9.0, 300.0, ()))
+
+    # Equivalence Class: an empty list of balls — no balls
+    def test_empty_ball_list_is_accepted(self):
+        self.assertEqual(self.load('balls = []\n[kanto]\nwalk = ["pikachu"]\n').balls, ())
+
+    # Equivalence Class: balls that is a string, or a table — ShaderError that asks for a list, and no generation of that name
+    def test_balls_that_is_not_a_list_is_rejected(self):
+        for config in ('balls = "poke-ball"\n[kanto]\nwalk = ["pikachu"]\n', '[kanto]\nwalk = ["pikachu"]\n\n[balls]\nwalk = ["eevee"]\n'):
+            with self.subTest(config=config), self.assertRaisesRegex(ShaderError, "balls must be a list of item names"):
+                self.load(config)
+
+    # Equivalence Class: an entry that is not a string, or has other characters than a-z, 0-9, and the hyphen — ShaderError that names the entry
+    def test_ball_name_with_other_characters_is_rejected(self):
+        for entry in ("1", '"Poke-Ball"', '"poke_ball"', '"../x"', '""'):
+            with self.subTest(entry=entry), self.assertRaisesRegex(ShaderError, "balls has .*an item name has lowercase"):
+                self.load(f'balls = ["poke-ball", {entry}]\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: a ball listed twice — ShaderError that names the entry
+    def test_repeated_ball_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "balls has 'poke-ball' twice"):
+            self.load('balls = ["poke-ball", "great-ball", "poke-ball"]\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: wobble below 3 seconds, too short for three swings and the blink — ShaderError that names the setting
+    def test_wobble_below_three_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "wobble must be 3 or more"):
+            self.load('wobble = 2.9\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: wobble of exactly 3 — accepted
+    def test_wobble_of_three_is_accepted(self):
+        self.assertEqual(self.load('wobble = 3\n[kanto]\nwalk = ["pikachu"]\n').wobble, 3.0)
+
+    # Equivalence Class: a ball setting that is zero, negative, not finite, or not a number — ShaderError that names the setting
+    def test_ball_setting_that_is_not_a_positive_number_is_rejected(self):
+        for key in ("wobble", "chase", "swap"):
+            for value in ("0", "-1", "inf", "nan", "true", '"3"'):
+                with self.subTest(key=key, value=value):
+                    with self.assertRaisesRegex(ShaderError, f"{key} must be a number above 0"):
+                        self.load(f'{key} = {value}\n[kanto]\nwalk = ["pikachu"]\n')
+
+    # Equivalence Class: a theme without balls — balls, wobble, chase, and swap are unknown settings
+    def test_ball_settings_are_unknown_to_a_theme_without_balls(self):
+        path = self.directory / "miffy.toml"
+        for setting in ('balls = ["poke-ball"]', "wobble = 11", "chase = 9", "swap = 300"):
+            path.write_text(f'{setting}\n[home]\nwalk = ["bunny"]\n', encoding="utf-8")
+            with self.subTest(setting=setting), self.assertRaisesRegex(ShaderError, "unknown setting"):
+                sprite_shader.load_config(path, OTHER)
+
+    # Equivalence Class: a table named balls in a theme without balls — a group of that name, as before
+    def test_table_named_balls_is_a_group_in_a_theme_without_balls(self):
+        path = self.directory / "miffy.toml"
+        path.write_text('[balls]\nwalk = ["bunny"]\n', encoding="utf-8")
+
+        config = sprite_shader.load_config(path, OTHER)
+
+        self.assertEqual(config.generations, (sprite_shader.Generation("balls", ("bunny",), ()),))
+        self.assertEqual(config.balls, ())
+
 
 class DetectPlatformTest(unittest.TestCase):
     # Equivalence Class: Linux without a Ghostty config dump — linear colors, Y axis up
@@ -1027,6 +1197,415 @@ class GhDownloadTest(unittest.TestCase):
         self.assertTrue(issubclass(sprite_shader.SourceUnavailable, ShaderError))
 
 
+class DecodePngTest(unittest.TestCase):
+    # Equivalence Class: indexed colors at each bit depth, with padding bits at the end of a row — the palette colors row by row
+    def test_indexed_pixels_decode_at_each_bit_depth(self):
+        palette = [RED, GREEN, BLUE, WHITE]
+        two_colors = [[0, 1, 1, 0, 1], [1, 0, 0, 1, 0], [1, 1, 1, 1, 1]]
+        four_colors = [[0, 1, 2, 3, 0], [3, 2, 1, 0, 3], [1, 1, 2, 2, 3]]
+        for depth, rows in ((1, two_colors), (2, four_colors), (4, four_colors), (8, four_colors)):
+            with self.subTest(depth=depth):
+                decoded = sprite_shader.decode_png(make_png(5, 3, rows, depth=depth, palette=palette))
+
+                self.assertEqual(decoded, (5, 3, [palette[index] for row in rows for index in row]))
+
+    # Equivalence Class: RGBA with 8 bits for each channel — the colors row by row
+    def test_rgba_pixels_decode(self):
+        rows = [
+            [(255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255)],
+            [(255, 255, 255, 255), (1, 2, 3, 255), (4, 5, 6, 255)],
+        ]
+
+        decoded = sprite_shader.decode_png(make_png(3, 2, rows, color_type=6))
+
+        self.assertEqual(decoded, (3, 2, [RED, GREEN, BLUE, WHITE, (1, 2, 3), (4, 5, 6)]))
+
+    # Equivalence Class: each of the five filter types on every row — the pixels before the filter
+    def test_each_filter_type_is_undone(self):
+        palette = [(value, 255 - value, value // 2) for value in range(16)]
+        indexes = varied(8, 16)
+        indexed = [indexes[start:start + 8] for start in range(0, 64, 8)]
+        values = varied(16, 256)
+        colors = [tuple(values[position * 4:position * 4 + 3]) for position in range(64)]
+        rgba = [[(*color, 255) for color in colors[start:start + 8]] for start in range(0, 64, 8)]
+        for filter_type in range(5):
+            with self.subTest(filter_type=filter_type, colors="indexed"):
+                data = make_png(8, 8, indexed, palette=palette, filters=[filter_type] * 8)
+
+                self.assertEqual(sprite_shader.decode_png(data)[2], [palette[index] for index in indexes])
+            with self.subTest(filter_type=filter_type, colors="rgba"):
+                data = make_png(8, 8, rgba, color_type=6, filters=[filter_type] * 8)
+
+                self.assertEqual(sprite_shader.decode_png(data)[2], colors)
+
+    # Equivalence Class: files that ffmpeg wrote with the sub, up, average, and Paeth filters — the pixels of the source image
+    def test_files_of_another_encoder_decode(self):
+        values = varied(16, 256)
+        source = [tuple(values[position * 4:position * 4 + 3]) for position in range(64)]
+        self.assertEqual(sorted(PNGS_WRITTEN_BY_FFMPEG), ["average", "paeth", "sub", "up"])
+        for name, encoded in PNGS_WRITTEN_BY_FFMPEG.items():
+            with self.subTest(filter=name):
+                self.assertEqual(sprite_shader.decode_png(base64.b64decode(encoded)), (8, 8, source))
+
+    # Equivalence Class: palette entries with alpha 0, 127, 128, and 255 — None below 128, the color from 128 up
+    def test_palette_alpha_below_128_is_transparent(self):
+        data = make_png(4, 1, [[0, 1, 2, 3]], palette=[RED, GREEN, BLUE, WHITE], alpha=[0, 127, 128, 255])
+
+        self.assertEqual(sprite_shader.decode_png(data)[2], [None, None, BLUE, WHITE])
+
+    # Equivalence Class: a tRNS chunk shorter than the palette, or no tRNS chunk — the entries without alpha are opaque
+    def test_palette_entries_without_alpha_are_opaque(self):
+        short = make_png(3, 1, [[0, 1, 2]], palette=[RED, GREEN, BLUE], alpha=[0])
+        absent = make_png(3, 1, [[0, 1, 2]], palette=[RED, GREEN, BLUE])
+
+        self.assertEqual(sprite_shader.decode_png(short)[2], [None, GREEN, BLUE])
+        self.assertEqual(sprite_shader.decode_png(absent)[2], [RED, GREEN, BLUE])
+
+    # Equivalence Class: RGBA pixels with alpha 127 and 128 — None and the color
+    def test_rgba_alpha_below_128_is_transparent(self):
+        data = make_png(2, 1, [[(255, 0, 0, 127), (0, 255, 0, 128)]], color_type=6)
+
+        self.assertEqual(sprite_shader.decode_png(data)[2], [None, GREEN])
+
+    # Equivalence Class: image data split over three IDAT chunks — the same pixels as from one chunk
+    def test_split_image_data_is_joined(self):
+        palette = [RED, GREEN, BLUE, WHITE]
+        indexes = varied(8, 4)
+        rows = [indexes[start:start + 8] for start in range(0, 64, 8)]
+
+        data = make_png(8, 8, rows, palette=palette, idat_parts=3)
+
+        self.assertEqual(data.count(b"IDAT"), 3)
+        self.assertEqual(sprite_shader.decode_png(data)[2], [palette[index] for index in indexes])
+
+    # Equivalence Class: image data that inflates to 64 MiB for an icon of one pixel — the decoder stops after the rows of the icon
+    def test_image_data_beyond_the_rows_is_not_inflated(self):
+        header = png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 3, 0, 0, 0))
+        palette = png_chunk(b"PLTE", bytes(RED))
+        image = png_chunk(b"IDAT", zlib.compress(bytes(64 << 20)))
+        data = PNG_SIGNATURE + header + palette + image + png_chunk(b"IEND", b"")
+
+        tracemalloc.start()
+        try:
+            decoded = sprite_shader.decode_png(data)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+        self.assertEqual(decoded, (1, 1, [RED]))
+        self.assertLess(peak, 1 << 20)
+
+    # Equivalence Class: a 32 by 32 icon, the largest size — accepted
+    def test_largest_icon_is_accepted(self):
+        data = make_png(32, 32, [[0] * 32] * 32, palette=[RED])
+
+        self.assertEqual(sprite_shader.decode_png(data), (32, 32, [RED] * 1024))
+
+    # Equivalence Class: data without the PNG signature — ShaderError
+    def test_data_that_is_not_a_png_is_rejected(self):
+        for data in (b"GIF89a", b""):
+            with self.subTest(data=data), self.assertRaisesRegex(ShaderError, "not a PNG file"):
+                sprite_shader.decode_png(data)
+
+    # Equivalence Class: grayscale, RGB, gray with alpha, 16-bit channels, or interlaced rows — ShaderError
+    def test_unsupported_formats_are_rejected(self):
+        files = {
+            "grayscale": make_png(1, 1, [[(0,)]], color_type=0),
+            "rgb": make_png(1, 1, [[(1, 2, 3)]], color_type=2),
+            "gray with alpha": make_png(1, 1, [[(0, 255)]], color_type=4),
+            "16-bit rgba": make_png(1, 1, [[(1, 2, 3, 65535)]], color_type=6, depth=16),
+            "16-bit palette": make_png(1, 1, [[0]], depth=16, palette=[RED]),
+            "interlaced": make_png(1, 1, [[0]], palette=[RED], interlace=1),
+        }
+        for name, data in files.items():
+            with self.subTest(name=name), self.assertRaisesRegex(ShaderError, "unsupported PNG format"):
+                sprite_shader.decode_png(data)
+
+    # Equivalence Class: a width or height of 0 or above 32 — ShaderError that names the size
+    def test_icons_outside_the_size_limit_are_rejected(self):
+        for width, height in ((33, 1), (1, 33), (0, 1)):
+            data = make_png(width, height, [[0] * width] * height, palette=[RED])
+            with self.subTest(size=(width, height)):
+                with self.assertRaisesRegex(ShaderError, f"unsupported icon size {width}x{height}"):
+                    sprite_shader.decode_png(data)
+
+    # Equivalence Class: image data that is not a zlib stream, an unknown filter type, a pixel outside the palette — ShaderError
+    def test_corrupt_image_data_is_rejected(self):
+        header = png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 3, 0, 0, 0))
+        palette = png_chunk(b"PLTE", bytes(RED))
+        files = {
+            "not zlib": PNG_SIGNATURE + header + palette + png_chunk(b"IDAT", b"not zlib") + png_chunk(b"IEND", b""),
+            "filter type 5": make_png(1, 1, [[0]], palette=[RED], filters=[5]),
+            "pixel outside the palette": make_png(1, 1, [[2]], palette=[RED, GREEN]),
+            "no palette": make_png(1, 1, [[0]]),
+        }
+        for name, data in files.items():
+            with self.subTest(name=name), self.assertRaisesRegex(ShaderError, "corrupt PNG file"):
+                sprite_shader.decode_png(data)
+
+    # Equivalence Class: fewer pixel rows than the header says, no image data, or no header — ShaderError
+    def test_missing_data_is_rejected(self):
+        header = png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 3, 0, 0, 0))
+        palette = png_chunk(b"PLTE", bytes(RED))
+        image = png_chunk(b"IDAT", zlib.compress(b"\x00\x00"))
+        end = png_chunk(b"IEND", b"")
+        files = {
+            "rows": make_png(1, 3, [[0], [0]], palette=[RED]),
+            "no image data": PNG_SIGNATURE + header + palette + end,
+            "no header": PNG_SIGNATURE + palette + image + end,
+        }
+        for name, data in files.items():
+            with self.subTest(name=name), self.assertRaisesRegex(ShaderError, "truncated PNG file"):
+                sprite_shader.decode_png(data)
+
+    # Equivalence Class: a file cut off in the header, in a chunk, or between two IDAT chunks — ShaderError
+    def test_cut_off_file_is_rejected(self):
+        indexes = varied(8, 4)
+        rows = [indexes[start:start + 8] for start in range(0, 64, 8)]
+        data = make_png(8, 8, rows, palette=[RED, GREEN, BLUE, WHITE], idat_parts=2)
+        second_image_chunk = data.rindex(b"IDAT") - 4
+        for length in (9, 20, len(data) // 2, second_image_chunk):
+            with self.subTest(length=length):
+                with self.assertRaisesRegex(ShaderError, "truncated PNG file|corrupt PNG file"):
+                    sprite_shader.decode_png(data[:length])
+
+
+class ReduceColorsTest(unittest.TestCase):
+    # Equivalence Class: as many colors as the limit — every pixel keeps its color
+    def test_colors_within_the_limit_stay(self):
+        pixels = [(value, 0, 0) for value in range(15)] + [None, (3, 0, 0)]
+
+        self.assertEqual(sprite_shader.reduce_colors(pixels, 15), pixels)
+
+    # Equivalence Class: four colors in two pairs along the red channel, limit 2 — each pair becomes its mean
+    def test_colors_are_cut_at_the_median_of_the_widest_channel(self):
+        pixels = [(0, 0, 0), (210, 0, 0), (10, 0, 0), (200, 0, 0)]
+
+        self.assertEqual(sprite_shader.reduce_colors(pixels, 2), [(5, 0, 0), (205, 0, 0), (5, 0, 0), (205, 0, 0)])
+
+    # Equivalence Class: a wider range in green than in red — the cut follows the green channel
+    def test_cut_follows_the_channel_with_the_widest_range(self):
+        pixels = [(0, 0, 0), (10, 200, 0), (20, 0, 0), (30, 200, 0)]
+
+        self.assertEqual(
+            sprite_shader.reduce_colors(pixels, 2), [(10, 0, 0), (20, 200, 0), (10, 0, 0), (20, 200, 0)]
+        )
+
+    # Equivalence Class: one color with most of the pixels — the cut is at the median pixel, not the median color
+    def test_cut_is_at_the_median_pixel(self):
+        often_first = [(0, 0, 0)] * 5 + [(100, 0, 0), (200, 0, 0)]
+        often_last = [(0, 0, 0), (100, 0, 0)] + [(200, 0, 0)] * 5
+
+        self.assertEqual(sprite_shader.reduce_colors(often_first, 2), [(0, 0, 0)] * 5 + [(150, 0, 0)] * 2)
+        self.assertEqual(sprite_shader.reduce_colors(often_last, 2), [(50, 0, 0)] * 2 + [(200, 0, 0)] * 5)
+
+    # Equivalence Class: a limit of 3 with one narrow and one wide group after the first cut — the wide group is cut again
+    def test_widest_group_is_cut_next(self):
+        pixels = [(0, 0, 0), (10, 0, 0), (100, 0, 0), (240, 0, 0)]
+
+        self.assertEqual(
+            sprite_shader.reduce_colors(pixels, 3), [(5, 0, 0), (5, 0, 0), (100, 0, 0), (240, 0, 0)]
+        )
+
+    # Equivalence Class: a group with unequal pixel counts, and a mean that ends in .5 — the weighted mean, rounded half up
+    def test_group_color_is_the_weighted_mean(self):
+        self.assertEqual(sprite_shader.reduce_colors([(0, 0, 0)] * 3 + [(40, 0, 0)], 1), [(10, 0, 0)] * 4)
+        self.assertEqual(sprite_shader.reduce_colors([(0, 0, 0), (5, 0, 0)], 1), [(3, 0, 0)] * 2)
+
+    # Equivalence Class: forty colors with transparent pixels between them, limit 15 — at most 15 colors, transparent pixels stay
+    def test_many_colors_fit_the_limit(self):
+        pixels = [None] + [(value * 6, 0, 0) for value in range(40)] + [None] + [(value * 6, 0, 0) for value in range(40)]
+
+        reduced = sprite_shader.reduce_colors(pixels, 15)
+
+        self.assertEqual(len(reduced), 82)
+        self.assertEqual([position for position, pixel in enumerate(reduced) if pixel is None], [0, 41])
+        self.assertEqual(len({pixel for pixel in reduced if pixel is not None}), 15)
+        self.assertEqual(reduced[1:41], reduced[42:])
+        self.assertEqual(sprite_shader.reduce_colors(pixels, 15), reduced)
+
+    # Equivalence Class: twenty reddish and twenty bluish colors, limit 2 — one red and one blue color
+    def test_two_clusters_become_two_colors(self):
+        reddish = [(200 + value, 0, value) for value in range(20)]
+        bluish = [(value, 0, 200 + value) for value in range(20)]
+
+        reduced = sprite_shader.reduce_colors(reddish + bluish, 2)
+
+        self.assertEqual(len(set(reduced[:20])), 1)
+        self.assertEqual(len(set(reduced[20:])), 1)
+        self.assertGreater(reduced[0][0], reduced[0][2])
+        self.assertGreater(reduced[20][2], reduced[20][0])
+
+    # Equivalence Class: no opaque pixel, or no pixel at all — returned as it is
+    def test_transparent_pixels_stay(self):
+        self.assertEqual(sprite_shader.reduce_colors([None, None], 15), [None, None])
+        self.assertEqual(sprite_shader.reduce_colors([], 15), [])
+
+
+def icon_png(width, height, colored, palette):
+    rows = [[0] * width for _ in range(height)]
+    for (x, y), index in colored.items():
+        rows[y][x] = index
+    return make_png(width, height, rows, palette=[WHITE, *palette], alpha=[0])
+
+
+class BuildBallTest(unittest.TestCase):
+    # Equivalence Class: an 18 by 18 ball in a 30 by 30 icon — centered in the 32 by 32 cell, the rest transparent
+    def test_content_is_centered_in_the_cell(self):
+        colored = {(x, y): 2 for x in range(6, 24) for y in range(6, 24)}
+        colored[(6, 6)] = 1
+
+        ball = sprite_shader.build_ball("poke-ball", icon_png(30, 30, colored, [RED, GREEN]))
+
+        self.assertEqual(ball.box, (7, 24, 7, 24))
+        self.assertEqual(len(ball.pixels), 1024)
+        self.assertEqual(ball.pixels[7 * 32 + 7], 1)
+        self.assertEqual({ball.pixels[y * 32 + x] for y in range(7, 25) for x in range(7, 25)}, {1, 2})
+        self.assertEqual(sum(1 for index in ball.pixels if index), 18 * 18)
+
+    # Equivalence Class: content 3 wide and 2 high — one pixel left of the middle, the rows around the middle
+    def test_odd_content_sits_left_of_the_middle(self):
+        colored = {(x, y): 1 for x in range(3) for y in range(2)}
+
+        ball = sprite_shader.build_ball("dot", icon_png(8, 8, colored, [RED]))
+
+        self.assertEqual(ball.box, (14, 16, 15, 16))
+
+    # Equivalence Class: the same content at two places of two icon sizes — the same ball
+    def test_place_in_the_icon_does_not_matter(self):
+        near = icon_png(30, 30, {(0, 0): 1, (1, 1): 2}, [RED, GREEN])
+        far = icon_png(32, 20, {(30, 18): 1, (31, 19): 2}, [RED, GREEN])
+
+        self.assertEqual(sprite_shader.build_ball("dot", near), sprite_shader.build_ball("dot", far))
+
+    # Equivalence Class: colors in another order than the palette of the file — indexes in the order of first use
+    def test_palette_follows_the_first_use(self):
+        ball = sprite_shader.build_ball("dot", icon_png(4, 4, {(0, 0): 2, (1, 0): 1, (2, 0): 2}, [RED, GREEN]))
+
+        self.assertEqual(ball.palette, (GREEN, RED))
+        self.assertEqual(ball.pixels[15 * 32 + 14:15 * 32 + 17], (1, 2, 1))
+
+    # Equivalence Class: an icon with exactly 15 colors — every color stays
+    def test_fifteen_colors_stay(self):
+        palette = [(value, 0, 0) for value in range(15, 0, -1)]
+
+        ball = sprite_shader.build_ball("dot", icon_png(15, 1, {(x, 0): x + 1 for x in range(15)}, palette))
+
+        self.assertEqual(ball.palette, tuple(palette))
+        self.assertEqual(ball.pixels[15 * 32 + 8:15 * 32 + 23], tuple(range(1, 16)))
+
+    # Equivalence Class: a full-color icon with 32 colors — reduced to 15 colors, without an error
+    def test_more_colors_are_reduced(self):
+        rows = [[(value * 8, 0, 0, 255) for value in range(32)]]
+
+        ball = sprite_shader.build_ball("lapoke-ball", make_png(32, 1, rows, color_type=6))
+
+        self.assertEqual(len(ball.palette), 15)
+        self.assertEqual(ball.box, (0, 31, 15, 15))
+
+    # Equivalence Class: an icon without an opaque pixel — ShaderError that names the ball
+    def test_icon_without_pixels_is_rejected(self):
+        with self.assertRaisesRegex(ShaderError, "ghost-ball.*without pixels"):
+            sprite_shader.build_ball("ghost-ball", icon_png(4, 4, {}, [RED]))
+
+    # Equivalence Class: data that does not decode — ShaderError that names the ball and the reason
+    def test_decode_failure_names_the_ball(self):
+        with self.assertRaisesRegex(ShaderError, "poke-ball.*not a PNG file"):
+            sprite_shader.build_ball("poke-ball", b"<html>404</html>")
+        with self.assertRaisesRegex(ShaderError, "strange-ball.*unsupported icon size 33x33"):
+            sprite_shader.build_ball("strange-ball", icon_png(33, 33, {(0, 0): 1}, [RED]))
+
+
+BALL_PNG = icon_png(4, 4, {(1, 1): 1}, [RED])
+
+
+class FetchBallTest(unittest.TestCase):
+    def setUp(self):
+        self.cache = Path(self.enterContext(tempfile.TemporaryDirectory())) / "cache"
+        self.requested = []
+
+    def downloader(self, files):
+        def download(url):
+            self.requested.append(url)
+            return files.get(url)
+
+        return download
+
+    # Equivalence Class: an icon in the cache — returned without a download
+    def test_cached_icon_needs_no_download(self):
+        self.cache.mkdir()
+        (self.cache / "poke-ball.png").write_bytes(b"cached")
+
+        icon = sprite_shader.fetch_ball("poke-ball", self.cache, self.downloader({}), BALL_SOURCE)
+
+        self.assertEqual(icon, b"cached")
+        self.assertEqual(self.requested, [])
+
+    # Equivalence Class: an icon that only the source has — downloaded from the pinned commit and saved in the cache
+    def test_icon_comes_from_the_pinned_commit(self):
+        files = {f"{ITEMS}/poke-ball.png": BALL_PNG}
+
+        icon = sprite_shader.fetch_ball("poke-ball", self.cache, self.downloader(files), BALL_SOURCE)
+
+        self.assertEqual(icon, BALL_PNG)
+        self.assertEqual(self.requested, [f"{ITEMS}/poke-ball.png"])
+        self.assertEqual((self.cache / "poke-ball.png").read_bytes(), BALL_PNG)
+
+    # Equivalence Class: a source with two addresses, the icon at the second — tried in order, taken from the second
+    def test_icon_comes_from_the_first_address_that_has_it(self):
+        source = sprite_shader.Source("abc", ("https://one/{name}.png", "https://two/{name}.png"), "page", None)
+        files = {"https://two/poke-ball.png": BALL_PNG}
+
+        icon = sprite_shader.fetch_ball("poke-ball", self.cache, self.downloader(files), source)
+
+        self.assertEqual(icon, BALL_PNG)
+        self.assertEqual(self.requested, ["https://one/poke-ball.png", "https://two/poke-ball.png"])
+
+    # Equivalence Class: a name that the source does not have — ShaderError with the name and the list of every name, nothing cached
+    def test_unknown_ball_is_rejected(self):
+        names = "api.github.com/repos/PokeAPI/sprites/git/trees/97d1af6e69e0ca7b988526c1722d4e7f63ab5790:sprites/items"
+
+        with self.assertRaisesRegex(ShaderError, f"pokee-ball.*{names}"):
+            sprite_shader.fetch_ball("pokee-ball", self.cache, self.downloader({}), BALL_SOURCE)
+
+        self.assertFalse(self.cache.exists())
+
+    # Equivalence Class: a download that is not a usable icon — ShaderError that names the ball, nothing cached
+    def test_download_that_is_no_icon_is_not_cached(self):
+        for damaged in (b"<html>404</html>", BALL_PNG[:40], icon_png(33, 33, {(0, 0): 1}, [RED])):
+            with self.subTest(damaged=damaged[:16]):
+                files = {f"{ITEMS}/poke-ball.png": damaged}
+
+                with self.assertRaisesRegex(ShaderError, "poke-ball"):
+                    sprite_shader.fetch_ball("poke-ball", self.cache, self.downloader(files), BALL_SOURCE)
+
+                self.assertFalse((self.cache / "poke-ball.png").exists())
+
+    # Equivalence Class: a download that fails — the error reaches the caller, nothing cached
+    def test_download_failure_leaves_no_cache(self):
+        def download(url):
+            raise ShaderError("offline")
+
+        with self.assertRaisesRegex(ShaderError, "offline"):
+            sprite_shader.fetch_ball("poke-ball", self.cache, download, BALL_SOURCE)
+
+        self.assertFalse(self.cache.exists())
+
+    # Equivalence Class: XDG_CACHE_HOME set, or empty — the items of a theme and commit under it, or under ~/.cache
+    def test_default_cache_follows_the_xdg_cache_home(self):
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": "/xdg", "HOME": "/home/ash"}):
+            self.assertEqual(
+                sprite_shader.default_ball_cache_dir(THEME, "abc"), Path("/xdg/dotfiles/pokemon-items/abc")
+            )
+            self.assertEqual(
+                sprite_shader.default_ball_cache_dir(OTHER, "abc"), Path("/xdg/dotfiles/miffy-items/abc")
+            )
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": "", "HOME": "/home/ash"}):
+            self.assertEqual(
+                sprite_shader.default_ball_cache_dir(THEME, "abc"), Path("/home/ash/.cache/dotfiles/pokemon-items/abc")
+            )
+
+
 TINY = sprite_shader.Species(
     side=8,
     walk=((1, 2, 3, 4, 5, 6, 7, 8) + (0,) * 56,),
@@ -1187,6 +1766,381 @@ class RenderShaderTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout)
 
 
+def floats(text):
+    return [float(value) for value in re.findall(r"(?<![A-Za-z\d.])-?\d+\.\d+", text)]
+
+
+def ball_words(shader):
+    return [int(value, 16) for value in re.findall(r"0x([0-9A-Fa-f]+)u", array(shader, "BALL_PIX"))]
+
+
+def ball_colors(shader):
+    return [
+        tuple(round(float(part) * 255) for part in match)
+        for match in re.findall(r"vec3\(([\d.]+), ([\d.]+), ([\d.]+)\)", array(shader, "BALL_PAL"))
+    ]
+
+
+def ball(box, rows, palette):
+    left, _, top, _ = box
+    pixels = [0] * (32 * 32)
+    for y, row in enumerate(rows):
+        for x, index in enumerate(row):
+            pixels[(top + y) * 32 + left + x] = index
+    return sprite_shader.Ball(tuple(pixels), tuple(palette), box)
+
+
+DOT = ball((15, 16, 15, 16), [(1, 1), (1, 1)], [RED])
+BAR = ball((14, 17, 15, 16), [(1, 2, 1, 2), (2, 1, 2, 1)], [GREEN, BLUE])
+BALL_KINDS = {"dot": DOT, "bar": BAR}
+
+
+def render_balls(
+    names=("dot", "bar"),
+    walk=("tiny",),
+    fly=(),
+    platform=LINUX,
+    generation="kanto",
+    kinds=BALL_KINDS,
+    species=SPECIES,
+    **settings,
+):
+    config = dataclasses.replace(SETTINGS, balls=tuple(names), **settings)
+    return sprite_shader.render_shader(
+        sprite_shader.Generation(generation, walk, fly), species, config, platform, THEME, kinds
+    )
+
+
+def wobbling_kind(order, place, kicked, changes):
+    left = len(order) - len(kicked)
+    if left < 1:
+        return kicked[0]
+    position = changes % left
+    for taken in sorted(place[kind] for kind in kicked):
+        if position >= taken:
+            position += 1
+    return order[position]
+
+
+def second_kicked_kind(first, other):
+    return other + 1 if other >= first else other
+
+
+KICKED_KIND = """int kickedKind(int scene, int kicker) {
+    int first = int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0x51u) % uint(BALLS));
+    if (kicker == 0 || BALLS < 2) return first;
+    int other = int(pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0xA7u) % uint(max(BALLS - 1, 1)));
+    return other >= first ? other + 1 : other;
+}
+"""
+
+WOBBLING_KIND = """int wobblingKind(int changes) {
+    int scene = changes / SCENE_CHANGES;
+    int left = BALLS - KICKERS;
+    if (left < 1) return kickedKind(scene, 0);
+    int place = changes % left;
+    int a = BALL_PLACE[kickedKind(scene, 0)];
+    int b = BALL_PLACE[kickedKind(scene, KICKERS - 1)];
+    if (place >= min(a, b)) place++;
+    if (KICKERS > 1 && place >= max(a, b)) place++;
+    return BALL_ORDER[place];
+}
+"""
+
+
+def species_with_idle_box_2_5_3_6():
+    first = [0] * 64
+    first[3 * 8 + 2] = 1
+    second = [0] * 64
+    second[6 * 8 + 5] = 1
+    return sprite_shader.Species(side=8, walk=((1,) * 64,), idle=(tuple(first), tuple(second)), palette=(RED,))
+
+
+class RenderBallsTest(unittest.TestCase):
+    # Equivalence Class: a config without balls — no ball constant, array, or function in the shader
+    def test_shader_without_balls_has_no_ball_code(self):
+        shader = render(("tiny",), ())
+
+        for word in ("BALL", "WOBBLE", "CHASE", "SCENE", "BLOCK"):
+            with self.subTest(word=word):
+                self.assertNotIn(word, shader)
+
+    # Equivalence Class: two balls with the default ball settings — the count, the settings, and the values derived from them
+    def test_ball_settings_become_constants(self):
+        shader = render_balls()
+
+        self.assertEqual(constant(shader, "BALLS"), "2")
+        self.assertEqual(float(constant(shader, "WOBBLE")), 11.0)
+        self.assertEqual(float(constant(shader, "CHASE")), 9.0)
+        self.assertEqual(constant(shader, "SCENE_CHANGES"), "27")
+        self.assertEqual(float(constant(shader, "CHASE_START")), 18.0)
+
+    # Equivalence Class: a swap of 0.45, 2.25, 2.5, and 2.75 wobbles — a scene of 1, 2, 3, and 3 changes
+    def test_scene_is_a_whole_number_of_changes(self):
+        for swap, changes in ((5.0, "1"), (9.0, "2"), (10.0, "3"), (11.0, "3")):
+            with self.subTest(swap=swap):
+                wobble = 11.0 if swap == 5.0 else 4.0
+
+                self.assertEqual(constant(render_balls(wobble=wobble, swap=swap), "SCENE_CHANGES"), changes)
+
+    # Equivalence Class: another chase setting — the chase clock starts two chase segments ahead
+    def test_chase_starts_two_segments_ahead(self):
+        self.assertEqual(float(constant(render_balls(chase=2.5), "CHASE_START")), 5.0)
+
+    # Equivalence Class: two generation names — the CRC-32 of each name as the seed, and a wobble start below one wobble
+    def test_seed_comes_from_the_generation_name(self):
+        kanto = render_balls()
+        johto = render_balls(generation="johto")
+
+        self.assertEqual(constant(kanto, "BALL_SEED"), "2135754550u")
+        self.assertEqual(constant(johto, "BALL_SEED"), "2793350407u")
+        self.assertAlmostEqual(float(constant(kanto, "WOBBLE_START")), 6.05)
+        self.assertAlmostEqual(float(constant(johto, "WOBBLE_START")), 4.477)
+
+    # Equivalence Class: balls with different content boxes — the union as the shared box, and each box in list order
+    def test_shared_box_is_the_union_of_the_boxes(self):
+        shader = render_balls()
+
+        self.assertEqual(floats(constant(shader, "SHARED_BOX")), [14.0, 17.0, 15.0, 16.0])
+        self.assertEqual(
+            [constant(shader, name) for name in ("BLOCK_LEFT", "BLOCK_TOP", "BLOCK_WIDTH", "BLOCK_HEIGHT")],
+            ["14", "15", "4", "2"],
+        )
+        self.assertEqual(floats(array(shader, "BALL_BOX")), [15.0, 16.0, 15.0, 16.0, 14.0, 17.0, 15.0, 16.0])
+
+    # Equivalence Class: the pixels of each ball inside the shared box — packed row by row, one word for eight pixels
+    def test_ball_pixels_are_packed_inside_the_shared_box(self):
+        shader = render_balls()
+
+        self.assertEqual(constant(shader, "BALL_WORDS"), "1")
+        self.assertEqual(ball_words(shader), [0x01100110, 0x12122121])
+
+    # Equivalence Class: a shared box of nine pixels — two words for each ball, the ninth pixel in the low bits of the second
+    def test_block_that_does_not_fill_a_word_is_padded(self):
+        square = ball((14, 16, 14, 16), [(1, 0, 0), (0, 0, 0), (0, 0, 2)], [RED, GREEN])
+
+        shader = render_balls(names=("square", "other"), kinds={"square": square, "other": square})
+
+        self.assertEqual(constant(shader, "BALL_WORDS"), "2")
+        self.assertEqual(ball_words(shader), [0x1, 0x2, 0x1, 0x2])
+
+    # Equivalence Class: ball palettes — sixteen entries for each ball, entry 0 unused, then the colors
+    def test_each_ball_has_sixteen_palette_entries(self):
+        palette = ball_colors(render_balls())
+
+        self.assertEqual(len(palette), 32)
+        self.assertEqual(palette[1], RED)
+        self.assertEqual(palette[17:19], [GREEN, BLUE])
+
+    # Equivalence Class: a table of one sprite, and tables of two and three sprites in walk, in fly, and in both — one kicker, then two
+    def test_kickers_are_the_first_two_sprites(self):
+        self.assertEqual(constant(render_balls(walk=("tiny",)), "KICKERS"), "1")
+        tables = (
+            (("tiny", "large"), ()),
+            (("tiny", "large"), ("large",)),
+            (("tiny",), ("large",)),
+            ((), ("tiny", "large")),
+            (("tiny", "tiny"), ()),
+        )
+        for walk, fly in tables:
+            with self.subTest(walk=walk, fly=fly):
+                self.assertEqual(constant(render_balls(walk=walk, fly=fly), "KICKERS"), "2")
+
+    # Equivalence Class: two kickers of different species, and one species twice — the idle box of each kicker, in sprite order
+    def test_each_kicker_has_its_idle_box(self):
+        walker = species_with_idle_box_2_5_3_6()
+
+        shader = render_balls(walk=("walker", "large"), species={"walker": walker, "large": LARGE})
+
+        self.assertEqual(floats(array(shader, "CHASER_BOX")), [2.0, 5.0, 3.0, 6.0, 0.0, 15.0, 0.0, 15.0])
+        self.assertEqual(floats(array(render_balls(walk=("tiny", "tiny")), "CHASER_BOX")), [0.0] * 8)
+
+    # Equivalence Class: a table of one sprite — one box in the array of kicker boxes
+    def test_single_kicker_has_one_box(self):
+        self.assertEqual(floats(array(render_balls(walk=("large",)), "CHASER_BOX")), [0.0, 15.0, 0.0, 15.0])
+
+    # Equivalence Class: idle frames with pixels at different places, a walk frame that is full — the box around the idle pixels
+    def test_chaser_box_covers_every_idle_frame(self):
+        walker = species_with_idle_box_2_5_3_6()
+
+        shader = render_balls(walk=("walker", "tiny"), species={"walker": walker, "tiny": TINY})
+
+        self.assertEqual(sprite_shader.idle_box(walker), (2, 5, 3, 6))
+        self.assertEqual(floats(array(shader, "CHASER_BOX"))[:4], [2.0, 5.0, 3.0, 6.0])
+
+    # Equivalence Class: no walker, so the first flyer chases — the idle box of that flyer
+    def test_first_flyer_chases_without_a_walker(self):
+        self.assertEqual(floats(array(render_balls(walk=(), fly=("tiny", "large")), "CHASER_BOX"))[:4], [0.0] * 4)
+
+    # Equivalence Class: a first sprite whose idle frames are transparent — the whole canvas as its box
+    def test_chaser_without_idle_pixels_takes_the_whole_canvas(self):
+        self.assertEqual(sprite_shader.idle_box(LARGE), (0, 15, 0, 15))
+        self.assertEqual(
+            floats(array(render_balls(walk=("large", "tiny")), "CHASER_BOX"))[:4], [0.0, 15.0, 0.0, 15.0]
+        )
+
+    # Equivalence Class: four balls in two generations — another order for each generation, and its inverse
+    def test_ball_order_follows_the_generation(self):
+        names = ("a", "b", "c", "d")
+        kinds = {name: DOT for name in names}
+
+        kanto = render_balls(names=names, kinds=kinds)
+        johto = render_balls(names=names, kinds=kinds, generation="johto")
+
+        self.assertEqual(sprite_shader.ball_order("kanto", names), [3, 2, 0, 1])
+        self.assertEqual((integers(kanto, "BALL_ORDER"), integers(kanto, "BALL_PLACE")), ([3, 2, 0, 1], [2, 3, 1, 0]))
+        self.assertEqual((integers(johto, "BALL_ORDER"), integers(johto, "BALL_PLACE")), ([1, 2, 3, 0], [3, 0, 1, 2]))
+
+    # Equivalence Class: 1, 2, 3, 4, and 38 balls with one and with two kickers, every choice of kicked kinds — the balls differ, and the wobbling ball shows each kind that is left once before it repeats; with no kind left it is the first kicked kind
+    def test_wobbling_ball_takes_turns_through_the_other_kinds(self):
+        for count in (1, 2, 3, 4, 38):
+            names = tuple(f"ball-{index}" for index in range(count))
+            shader = render_balls(names=names, kinds={name: DOT for name in names})
+            order = integers(shader, "BALL_ORDER")
+            place = integers(shader, "BALL_PLACE")
+            self.assertEqual(sorted(order), list(range(count)))
+            self.assertEqual([order[position] for position in place], list(range(count)))
+            one_kicker = [(first,) for first in range(count)]
+            two_kickers = [
+                (first, second_kicked_kind(first, other)) for first in range(count) for other in range(count - 1)
+            ] or [(0, 0)]
+            for kicked in one_kicker + two_kickers:
+                left = count - len(kicked)
+                kinds = [wobbling_kind(order, place, kicked, changes) for changes in range(3 * count)]
+                with self.subTest(count=count, kicked=kicked):
+                    if left < 1:
+                        self.assertEqual(set(kinds), {kicked[0]})
+                        continue
+                    self.assertEqual(len(set(kicked)), len(kicked))
+                    self.assertFalse(set(kinds) & set(kicked))
+                    for start in range(2 * count):
+                        self.assertEqual(len(set(kinds[start:start + left])), left)
+
+    # Equivalence Class: one kind of ball and two kickers — no remainder by BALLS - 1, which is 0 there, not even in the branch that never runs
+    def test_one_kind_takes_no_remainder_by_zero(self):
+        shader = render_balls(names=("dot",), walk=("tiny", "large"))
+
+        self.assertEqual((constant(shader, "BALLS"), constant(shader, "KICKERS")), ("1", "2"))
+        self.assertNotIn("% uint(BALLS - 1)", shader)
+        self.assertIn("% uint(max(BALLS - 1, 1))", shader)
+
+    # Equivalence Class: the kind functions of a shader with balls, with one and with two kickers — the exact text that wobbling_kind and second_kicked_kind model: one kind for every kicker below two kinds, the second kicked kind skips the first, and the wobbling ball skips every kicked kind
+    def test_kinds_follow_the_model(self):
+        for walk in (("tiny",), ("tiny", "large")):
+            shader = render_balls(walk=walk)
+            with self.subTest(walk=walk):
+                self.assertIn(KICKED_KIND, shader)
+                self.assertIn(WOBBLING_KIND, shader)
+
+    # Equivalence Class: the places of the balls — the longer side in one part for each ball, the wobbling ball in the first part and each kicker in the next, a rim at the ends of the pane and a gap at the borders between parts, and no negative room
+    def test_each_ball_has_a_part_of_the_longer_side(self):
+        shader = render_balls()
+
+        for line in (
+            "float size = along / float(KICKERS + 1);",
+            "float gap = min(cell * PART_GAP, size * PART_GAP_SHARE);",
+            "float rim = min(cell * RIM, size * RIM_SHARE);",
+            "int place = (wide || !Y_DOWN) ? part : KICKERS - part;",
+            "float start = float(place) * size + (place == 0 ? rim : gap);",
+            "float end = float(place + 1) * size - (place == KICKERS ? rim : gap);",
+            "float a = start + unit.x * max(end - start, 0.0);",
+            "return ballSpot(0, pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0x1F3Du));",
+            "return ballSpot(kicker + 1, pcgHash(index * 0x27D4EB2Fu + BALL_SEED + 0x165667B1u + uint(kicker) * 0x9E3779B1u));",
+        ):
+            with self.subTest(line=line):
+                self.assertIn(line, shader)
+
+    # Equivalence Class: macOS with balls — native colors, Y axis down, and the same ball data
+    def test_macos_platform_keeps_the_ball_data(self):
+        shader = render_balls(platform=MACOS)
+
+        self.assertEqual((constant(shader, "LINEAR"), constant(shader, "Y_DOWN")), ("false", "true"))
+        self.assertEqual(ball_words(shader), [0x01100110, 0x12122121])
+
+    # Equivalence Class: a shader with balls — the wobbling ball and one ball for each kicker are drawn before the sprites, and each kicker follows its own chase
+    def test_every_ball_is_drawn_and_each_kicker_chases(self):
+        shader = render_balls()
+        body = shader[shader.index("void mainImage"):]
+
+        self.assertIn("for (int ball = 0; ball <= KICKERS; ball++) {", body)
+        self.assertLess(body.index("ballTexel(ball, fragCoord)"), body.index("for (int sprite = 0;"))
+        self.assertEqual(body.count("if (sprite < KICKERS) {"), 2)
+        self.assertIn("legs = chaseLegs(sprite);", body)
+        self.assertIn("from = chaseSeat(uint(leg), range, sprite);", body)
+        self.assertIn("to = chaseSeat(uint(leg) + 1u, range, sprite);", body)
+
+    # Equivalence Class: a roll that would take longer than the time to the next kick of the same kicker — each roll ends by that kick
+    def test_roll_is_limited_by_the_next_kick(self):
+        shader = render_balls()
+
+        self.assertIn("min(max(span / (SPEED * SCALE * ROLL_SPEED_FACTOR), SHORTEST_ROLL), untilNextKick)", shader)
+        self.assertIn(
+            "rollFrom(leg + 1u, iTime - kicked, kickTime(leg + 1u, range, kicker) - kicked, kicker)", shader
+        )
+        self.assertIn("rollFrom(leg, iTime - before, kicked - before, kicker)", shader)
+
+    # Equivalence Class: the chase of a kicker — the phase of its own sprite number, the speed of a walker or a flyer, its own idle box for the reach, the centre, and the feet of its seat, its own sprite size, and nothing fixed to the first sprite
+    def test_each_kicker_has_its_own_phase_speed_and_seat(self):
+        shader = render_balls()
+
+        self.assertEqual(shader.count("random(uint(kicker) * 17u + 3u)"), 2)
+        self.assertIn("float speed = SPEED * SCALE * (kicker < WALKERS ? 1.0 : FLY_SPEED_FACTOR);", shader)
+        self.assertIn("vec4 body = CHASER_BOX[kicker];", shader)
+        self.assertIn("float reach = (SHARED_BOX.y - SHARED_BOX.x + body.y - body.x) * 0.5 + 1.0 + SEAT_GAP;", shader)
+        self.assertIn("float bodyCentre = (body.x + body.y + 1.0) * 0.5 * SCALE;", shader)
+        self.assertIn("float bodyFloor = side - 1.0 - body.w;", shader)
+        self.assertEqual(shader.count("float(SIDE[SPECIES_OF[kicker]])"), 2)
+        self.assertIn("vec2 spot = kickSpot(index, kicker);", shader)
+        self.assertIn("vec2 end = kickSpot(index + 1u, kicker);", shader)
+        for fixed in ("CHASER_BOX[0]", "random(3u)", "SPECIES_OF[0]", "kickSpot(index, 0)", "kickSpot(index + 1u, 0)"):
+            with self.subTest(fixed=fixed):
+                self.assertNotIn(fixed, shader)
+
+    # Equivalence Class: a pixel outside the cell of a ball — ballTexel returns before it looks up the kind, the box, and the pivot of that ball
+    def test_ball_kind_is_looked_up_only_inside_the_cell(self):
+        shader = render_balls()
+        body = shader[shader.index("vec4 ballTexel(int ball, vec2 fragCoord) {"):]
+        body = body[:body.index("\n}\n")]
+        outside = body.index("local.x >= BALL_CELL || local.y >= BALL_CELL) return vec4(0.0);")
+
+        for line in ("int kind = ", "vec4 box = BALL_BOX[kind];", "vec2 pivot = "):
+            with self.subTest(line=line):
+                self.assertGreater(body.index(line), outside)
+
+    # Equivalence Class: the ball numbers of the draw loop — ball 0 wobbles, and ball k has the kind and the roll of the sprite k - 1
+    def test_a_kicked_ball_takes_the_kind_of_its_kicker(self):
+        shader = render_balls()
+
+        self.assertIn("vec4 ballTexel(int ball, vec2 fragCoord) {", shader)
+        self.assertIn("bool kicked = ball > 0;", shader)
+        self.assertIn("int kind = kicked ? kickedKind(scene, ball - 1) : wobblingKind(changes);", shader)
+        self.assertIn("vec3 state = kicked ? kickedBall(ball - 1) : vec3(wobblingSpot(scene), wobbleAngle());", shader)
+
+    # Equivalence Class: 1 to 4 balls; one walker, two walkers and a flyer, a walker and a flyer, two flyers; both platforms — the shader compiles as GLSL 4.30
+    @unittest.skipUnless(shutil.which("glslangValidator"), "glslangValidator is not installed")
+    def test_shader_with_balls_compiles(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        names = ("dot", "bar", "third", "fourth")
+        kinds = {**BALL_KINDS, "third": DOT, "fourth": BAR}
+        tables = (
+            (("tiny",), ()),
+            (("tiny", "large"), ("large",)),
+            (("tiny",), ("large",)),
+            ((), ("tiny", "large")),
+        )
+        for count in (1, 2, 3, 4):
+            for walk, fly in tables:
+                for platform in (LINUX, MACOS):
+                    with self.subTest(count=count, walk=walk, platform=platform):
+                        source = directory / "pokemon.frag"
+                        source.write_text(UNIFORMS + render_balls(names[:count], walk, fly, platform, kinds=kinds))
+
+                        result = subprocess.run(["glslangValidator", str(source)], capture_output=True, text=True)
+
+                        self.assertEqual(result.returncode, 0, result.stdout)
+                        self.assertIn("ballTexel(", source.read_text())
+
+
 class WriteShadersTest(unittest.TestCase):
     def setUp(self):
         self.out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "shaders"
@@ -1279,6 +2233,7 @@ class MainTest(unittest.TestCase):
         self.config = directory / "pokemon.toml"
         self.out = directory / "shaders"
         self.cache = directory / "cache"
+        self.ball_cache = directory / "balls"
         self.files = {
             source_url("gen1", "pikachu", "walk"): sprite_gif(8, {0: 1}, [RED]),
             source_url("gen1", "pikachu", "idle"): sprite_gif(8, {1: 1}, [RED]),
@@ -1292,12 +2247,107 @@ class MainTest(unittest.TestCase):
         stderr = io.StringIO()
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             code = sprite_shader.main(
-                ["--config", str(self.config), "--out-dir", str(self.out), "--cache-dir", str(self.cache)],
+                [
+                    "--config", str(self.config),
+                    "--out-dir", str(self.out),
+                    "--cache-dir", str(self.cache),
+                    "--ball-cache-dir", str(self.ball_cache),
+                ],
                 THEME,
                 download=download or self.files.get,
                 shown_config=lambda: shown_config,
             )
         return code, stderr.getvalue()
+
+    def add_balls(self):
+        self.files[f"{ITEMS}/poke-ball.png"] = BALL_PNG
+        self.files[f"{ITEMS}/master-ball.png"] = icon_png(6, 6, {(1, 1): 1, (2, 1): 2}, [GREEN, BLUE])
+        return 'balls = ["poke-ball", "master-ball"]\n[kanto]\nwalk = ["pikachu"]\n\n[johto]\nfly = ["zubat"]\n'
+
+    # Equivalence Class: two balls that the source has — exit 0, both balls in every shader, the icons in the ball cache
+    def test_balls_reach_every_shader(self):
+        code, _ = self.run_main(self.add_balls())
+
+        self.assertEqual(code, 0)
+        for name in ("kanto", "johto"):
+            with self.subTest(generation=name):
+                shader = (self.out / f"pokemon-{name}.glsl").read_text()
+                self.assertEqual(constant(shader, "BALLS"), "2")
+                self.assertEqual(ball_colors(shader)[1], RED)
+                self.assertEqual(ball_colors(shader)[17:19], [GREEN, BLUE])
+        self.assertEqual(sorted(path.name for path in self.ball_cache.iterdir()), ["master-ball.png", "poke-ball.png"])
+
+    # Equivalence Class: downloaded icons — a later run needs no download
+    def test_second_run_uses_the_ball_cache(self):
+        config = self.add_balls()
+        self.run_main(config)
+        self.files.clear()
+
+        code, _ = self.run_main(config)
+
+        self.assertEqual(code, 0)
+
+    # Equivalence Class: a config without balls — no request to the item source, and no ball in the shader
+    def test_config_without_balls_asks_for_no_icon(self):
+        requested = []
+
+        def download(url):
+            requested.append(url)
+            return self.files.get(url)
+
+        code, _ = self.run_main('[kanto]\nwalk = ["pikachu"]\n', download=download)
+
+        self.assertEqual(code, 0)
+        self.assertEqual([url for url in requested if "sprites/items" in url], [])
+        self.assertNotIn("BALL", (self.out / "pokemon-kanto.glsl").read_text())
+
+    # Equivalence Class: a ball that the source does not have — exit 1, its name and the list of every name on stderr, nothing written
+    def test_unknown_ball_fails_without_output(self):
+        self.add_balls()
+
+        code, stderr = self.run_main('balls = ["poke-ball", "pokee-ball"]\n[kanto]\nwalk = ["pikachu"]\n')
+
+        self.assertEqual(code, 1)
+        self.assertIn("pokee-ball", stderr)
+        self.assertIn("git/trees/97d1af6e69e0ca7b988526c1722d4e7f63ab5790:sprites/items", stderr)
+        self.assertFalse(self.out.exists())
+
+    # Equivalence Class: an unknown ball after an earlier run — exit 1 and the earlier shaders stay as they were
+    def test_unknown_ball_keeps_the_earlier_shaders(self):
+        self.run_main(self.add_balls())
+        earlier = (self.out / "pokemon-kanto.glsl").read_text()
+
+        code, _ = self.run_main('balls = ["poke-ball", "pokee-ball"]\n[kanto]\nwalk = ["pikachu"]\n')
+
+        self.assertEqual(code, 1)
+        self.assertEqual((self.out / "pokemon-kanto.glsl").read_text(), earlier)
+
+    # Equivalence Class: no network for the icons after an earlier run without balls — exit 1, the reason on stderr, the earlier shaders stay
+    def test_ball_download_error_keeps_the_earlier_shaders(self):
+        self.run_main('[kanto]\nwalk = ["pikachu"]\n')
+        earlier = (self.out / "pokemon-kanto.glsl").read_text()
+
+        def offline(url):
+            if "sprites/items" in url:
+                raise ShaderError(f"cannot download {url}: the network is unreachable")
+            return self.files.get(url)
+
+        code, stderr = self.run_main('balls = ["poke-ball"]\n[kanto]\nwalk = ["pikachu"]\n', download=offline)
+
+        self.assertEqual(code, 1)
+        self.assertIn("the network is unreachable", stderr)
+        self.assertEqual((self.out / "pokemon-kanto.glsl").read_text(), earlier)
+
+    # Equivalence Class: an icon larger than the cell — exit 1, the ball and its size on stderr, nothing cached
+    def test_oversized_icon_fails(self):
+        self.files[f"{ITEMS}/strange-ball.png"] = icon_png(33, 33, {(0, 0): 1}, [RED])
+
+        code, stderr = self.run_main('balls = ["strange-ball"]\n[kanto]\nwalk = ["pikachu"]\n')
+
+        self.assertEqual(code, 1)
+        self.assertIn("strange-ball", stderr)
+        self.assertIn("33x33", stderr)
+        self.assertFalse((self.ball_cache / "strange-ball.png").exists())
 
     # Equivalence Class: a config whose sprites the source has — exit 0 and a shader for each generation
     def test_every_generation_becomes_a_shader(self):
