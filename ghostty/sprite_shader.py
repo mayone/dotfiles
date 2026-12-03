@@ -924,35 +924,36 @@ int wobblingKind(int changes) {
     return BALL_ORDER[place];
 }
 
-vec2 ballSpot(bool kicked, uint seed) {
+vec2 ballSpot(int part, uint seed) {
     float cell = BALL_CELL * SCALE;
     vec2 range = max(iResolution.xy - vec2(cell), vec2(1.0));
     vec2 unit = vec2(random(seed), random(seed ^ 0xC2B2AE35u));
     bool wide = range.x >= range.y;
     float along = wide ? range.x : range.y;
     float across = wide ? range.y : range.x;
-    float middle = along * 0.5;
-    float gap = min(cell * PART_GAP, middle * PART_GAP_SHARE);
-    float rim = min(cell * RIM, middle * RIM_SHARE);
+    float size = along / float(KICKERS + 1);
+    float gap = min(cell * PART_GAP, size * PART_GAP_SHARE);
+    float rim = min(cell * RIM, size * RIM_SHARE);
     float crossRim = min(cell * RIM, across * RIM_SHARE);
-    float room = max(middle - gap - rim, 0.0);
-    bool far = (wide || !Y_DOWN) ? kicked : !kicked;
-    float a = far ? middle + gap + unit.x * room : rim + unit.x * room;
+    int place = (wide || !Y_DOWN) ? part : KICKERS - part;
+    float start = float(place) * size + (place == 0 ? rim : gap);
+    float end = float(place + 1) * size - (place == KICKERS ? rim : gap);
+    float a = start + unit.x * max(end - start, 0.0);
     float c = crossRim + unit.y * max(across - 2.0 * crossRim, 0.0);
     return wide ? vec2(a, c) : vec2(c, a);
 }
 
 vec2 wobblingSpot(int scene) {
-    return ballSpot(false, pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0x1F3Du));
+    return ballSpot(0, pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0x1F3Du));
 }
 
-vec2 kickSpot(uint index) {
-    return ballSpot(true, pcgHash(index * 0x27D4EB2Fu + BALL_SEED + 0x165667B1u));
+vec2 kickSpot(uint index, int kicker) {
+    return ballSpot(kicker + 1, pcgHash(index * 0x27D4EB2Fu + BALL_SEED + 0x165667B1u + uint(kicker) * 0x9E3779B1u));
 }
 
 vec2 chaseSeat(uint index, vec2 range) {
-    vec2 spot = kickSpot(index);
-    float away = kickSpot(index + 1u).x >= spot.x ? -1.0 : 1.0;
+    vec2 spot = kickSpot(index, 0);
+    float away = kickSpot(index + 1u, 0).x >= spot.x ? -1.0 : 1.0;
     float side = float(SIDE[SPECIES_OF[0]]);
     vec4 body = CHASER_BOX[0];
     float reach = (SHARED_BOX.y - SHARED_BOX.x + body.y - body.x) * 0.5 + 1.0 + SEAT_GAP;
@@ -976,8 +977,8 @@ float kickTime(uint leg, vec2 range) {
 }
 
 vec3 rollFrom(uint index, float elapsed, float untilNextKick) {
-    vec2 start = kickSpot(index);
-    vec2 end = kickSpot(index + 1u);
+    vec2 start = kickSpot(index, 0);
+    vec2 end = kickSpot(index + 1u, 0);
     float span = distance(start, end);
     float duration = min(max(span / (SPEED * SCALE * ROLL_SPEED_FACTOR), SHORTEST_ROLL), untilNextKick);
     float progress = clamp(elapsed / duration, 0.0, 1.0);

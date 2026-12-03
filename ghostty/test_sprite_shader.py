@@ -2009,6 +2009,24 @@ class RenderBallsTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertIn(line, shader)
 
+    # Equivalence Class: the places of the balls — the longer side in one part for each ball, the wobbling ball in the first part and each kicker in the next, a rim at the ends of the pane and a gap at the borders between parts, and no negative room
+    def test_each_ball_has_a_part_of_the_longer_side(self):
+        shader = render_balls()
+
+        for line in (
+            "float size = along / float(KICKERS + 1);",
+            "float gap = min(cell * PART_GAP, size * PART_GAP_SHARE);",
+            "float rim = min(cell * RIM, size * RIM_SHARE);",
+            "int place = (wide || !Y_DOWN) ? part : KICKERS - part;",
+            "float start = float(place) * size + (place == 0 ? rim : gap);",
+            "float end = float(place + 1) * size - (place == KICKERS ? rim : gap);",
+            "float a = start + unit.x * max(end - start, 0.0);",
+            "return ballSpot(0, pcgHash(uint(scene) * 0x9E3779B9u + BALL_SEED + 0x1F3Du));",
+            "return ballSpot(kicker + 1, pcgHash(index * 0x27D4EB2Fu + BALL_SEED + 0x165667B1u + uint(kicker) * 0x9E3779B1u));",
+        ):
+            with self.subTest(line=line):
+                self.assertIn(line, shader)
+
     # Equivalence Class: macOS with balls — native colors, Y axis down, and the same ball data
     def test_macos_platform_keeps_the_ball_data(self):
         shader = render_balls(platform=MACOS)
