@@ -1765,6 +1765,13 @@ class RenderShaderTest(unittest.TestCase):
 
                 self.assertEqual(result.returncode, 0, result.stdout)
 
+    # Equivalence Class: a sprite that rests after a walk to the left — walk and idle frames share one mirror condition, the direction of the last walk
+    def test_resting_sprites_face_the_way_they_walked(self):
+        shader = render(("tiny",), ("large",))
+        mirrors = [line.strip() for line in shader.splitlines() if "side - 1 - x" in line]
+
+        self.assertEqual(mirrors, ["if (to.x < from.x) x = side - 1 - x;"])
+
 
 def floats(text):
     return [float(value) for value in re.findall(r"(?<![A-Za-z\d.])-?\d+\.\d+", text)]
