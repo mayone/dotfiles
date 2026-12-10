@@ -10,8 +10,9 @@ from test_sprite_shader import RED, sprite_gif
 
 SPRITES = f"https://raw.githubusercontent.com/mayone/zoo-sprites/{zoo_shader.COMMIT}/sprites"
 ANIMALS = {
-    "lion", "zebra", "giraffe", "elephant", "penguin", "polar_bear", "seal",
-    "bear", "panda", "fox", "bunny", "owl", "bird", "butterfly",
+    "lion", "zebra", "giraffe", "elephant", "hippo", "penguin", "polar_bear", "seal",
+    "bear", "panda", "fox", "bunny", "monkey", "crocodile", "capybara", "flamingo", "peacock",
+    "kangaroo", "owl", "santa", "bird", "butterfly",
 }
 
 
@@ -47,11 +48,23 @@ class ZooThemeTest(unittest.TestCase):
         )
         self.assertIs(theme.source.download, sprite_shader.download)
 
-    # Equivalence Class: the zoo.toml of this repository — three areas, the settings of pokemon.toml, and only names that the sprite repository has
+    # Equivalence Class: the zoo.toml of this repository — five areas, the settings of pokemon.toml, and only names that the sprite repository has
     def test_repository_config_loads(self):
         config = sprite_shader.load_config(Path(__file__).with_name("zoo.toml"), zoo_shader.ZOO)
 
-        self.assertEqual(tuple(area.name for area in config.generations), ("savanna", "polar", "forest"))
+        self.assertEqual(
+            {area.name: (area.walk, area.fly) for area in config.generations},
+            {
+                "savanna": (("lion", "zebra", "giraffe", "elephant", "hippo"), ("bird",)),
+                "polar": (("penguin", "penguin", "polar_bear", "seal"), ("bird", "santa")),
+                "forest": (("bear", "fox", "bunny", "panda"), ("butterfly", "owl")),
+                "jungle": (("monkey", "crocodile", "capybara", "flamingo", "peacock"), ("butterfly",)),
+                "outback": (("kangaroo", "kangaroo"), ("bird",)),
+            },
+        )
+        self.assertEqual(
+            [area.name for area in config.generations], ["savanna", "polar", "forest", "jungle", "outback"]
+        )
         self.assertEqual(
             (config.scale, config.opacity, config.contrast, config.speed, config.segment),
             (3.0, 0.6, 3.0, 24.0, 24.0),
