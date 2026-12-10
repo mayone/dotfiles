@@ -1,0 +1,29 @@
+# Zoo animals walk and fly behind the text in Ghostty, on a machine that
+# picks them with `sprites zoo` (zsh/.zshrc). ghostty/apply.sh runs
+# ghostty/zoo_shader.py, which reads this file and writes one shader for each
+# table below to ~/.config/ghostty/shaders. After a change, run
+# ghostty/apply.sh again and reload the Ghostty config.
+
+# The same five settings as in ghostty/pokemon.toml, which explains them
+scale = 3
+opacity = 0.6
+contrast = 3
+speed = 24
+segment = 24
+
+# One table for each area of the zoo: zsh/.zshrc points Ghostty at another
+# one for each new window, tab, and split. `walk` animals walk. `fly` animals
+# also hover up and down. A name can repeat. It is a directory under sprites/
+# of the commit that ghostty/zoo_shader.py pins:
+# https://github.com/mayone/zoo-sprites
+[savanna]
+walk = ["lion", "zebra", "giraffe", "elephant"]
+fly = ["bird"]
+
+[polar]
+walk = ["penguin", "penguin", "polar_bear", "seal"]
+fly = ["bird"]
+
+[forest]
+walk = ["bear", "fox", "bunny", "panda"]
+fly = ["butterfly", "owl"]
