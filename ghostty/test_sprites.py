@@ -281,6 +281,40 @@ class SpritesTest(unittest.TestCase):
         self.assertEqual(os.readlink(self.shaders / "miffy.glsl"), "miffy-party.glsl")
         self.assertEqual(os.readlink(self.link), "pokemon.glsl")
 
+    def add_miffy3d(self):
+        for name in ("miffy3d-miffy", "miffy3d-party"):
+            (self.shaders / f"{name}.glsl").write_text("// shader\n", encoding="utf-8")
+        (self.shaders / "miffy3d.glsl").symlink_to("miffy3d-miffy.glsl")
+
+    # Equivalence Class: the 3D Miffy theme with two groups, next to the flat Miffy theme with one — a new shell points miffy3d.glsl at its other group and keeps miffy.glsl on the flat shader, however often it runs
+    def test_a_new_shell_moves_miffy_in_3d_and_keeps_the_flat_theme_apart(self):
+        self.add_miffy3d()
+        seen = set()
+
+        for _ in range(8):
+            moved = self.zsh(zshrc_functions("_zshrc_ghostty_shaders") + "_zshrc_ghostty_shaders\n")
+            seen.add(os.path.basename(os.readlink(self.shaders / "miffy3d.glsl")))
+
+            self.assertEqual((moved.returncode, moved.stdout, moved.stderr), (0, "", ""))
+            self.assertEqual(os.readlink(self.shaders / "miffy.glsl"), "miffy-party.glsl")
+        self.assertEqual(seen, {"miffy3d-miffy.glsl", "miffy3d-party.glsl"})
+
+    # Equivalence Class: the two Miffy themes — sprites miffy3d and sprites miffy switch between them, and both are in the list of themes
+    def test_sprites_switches_between_the_flat_and_the_3d_miffy(self):
+        self.add_miffy3d()
+
+        solid = self.sprites("miffy3d")
+        to_solid = os.readlink(self.link)
+        flat = self.sprites("miffy")
+        listed = self.zsh(zshrc_functions("_sprites_themes") + "_sprites_themes; print -l -- $reply\n")
+
+        self.assertEqual((solid.returncode, solid.stderr), (0, ""))
+        self.assertIn("New windows show miffy3d", solid.stdout)
+        self.assertEqual(to_solid, "miffy3d.glsl")
+        self.assertEqual((flat.returncode, flat.stderr), (0, ""))
+        self.assertEqual(os.readlink(self.link), "miffy.glsl")
+        self.assertEqual(listed.stdout.splitlines(), ["miffy", "miffy3d", "pokemon"])
+
     def add_zoo(self):
         for name in ("zoo-savanna", "zoo-polar"):
             (self.shaders / f"{name}.glsl").write_text("// shader\n", encoding="utf-8")

@@ -186,8 +186,9 @@ gsync() {
 #
 
 # The sprite backgrounds: point pokemon.glsl at another generation,
-# pokeball.glsl and miffy.glsl at another group, and zoo.glsl at another area,
-# so that the next window, tab, or split shows other sprites than this one.
+# pokeball.glsl, miffy.glsl, and miffy3d.glsl at another group, and zoo.glsl at
+# another area, so that the next window, tab, or split shows other sprites
+# than this one.
 # Every link changes, whichever of them sprites.glsl points at.
 # ghostty/apply.sh generates the shaders. Only a shell that Ghostty starts does
 # this: in a tmux or herdr pane, TERM_PROGRAM has another value. zf_ln and
@@ -198,7 +199,7 @@ gsync() {
 _zshrc_ghostty_shaders() {
   local link
   local -a shaders
-  for link in $HOME/.config/ghostty/shaders/{pokemon,pokeball,miffy,zoo}.glsl; do
+  for link in $HOME/.config/ghostty/shaders/{pokemon,pokeball,miffy,miffy3d,zoo}.glsl; do
     shaders=( ${link:r}-*.glsl(N:A) )
     shaders=( ${shaders:#${link:A}} )
     (( $#shaders )) || continue
@@ -212,13 +213,14 @@ _zshrc_ghostty_shaders() {
 unfunction _zshrc_ghostty_shaders
 
 # sprites picks the sprite background of this machine. config.ghostty loads
-# sprites.glsl, a link to pokemon.glsl, pokeball.glsl, miffy.glsl, or zoo.glsl
-# next to it, and ghostty/apply.sh points it at pokemon.glsl the first time.
-# `sprites miffy` points it at miffy.glsl, and `sprites none` at none.glsl,
-# which does not exist: Ghostty skips it and draws no sprites. `sprites` alone
-# prints the theme. New windows, tabs, and splits show the change at once. As
-# above, the new link gets another name first and replaces the old one in one
-# rename
+# sprites.glsl, a link to pokemon.glsl, pokeball.glsl, miffy.glsl,
+# miffy3d.glsl, or zoo.glsl next to it, and ghostty/apply.sh points it at
+# pokemon.glsl the first time. `sprites miffy` points it at miffy.glsl,
+# `sprites miffy3d` at the same characters in 3D, and `sprites none` at
+# none.glsl, which does not exist: Ghostty skips it and draws no sprites.
+# `sprites` alone prints the theme. New windows, tabs, and splits show the
+# change at once. As above, the new link gets another name first and replaces
+# the old one in one rename
 _sprites_themes() {
   # The themes, in reply: the links here that reach a shader, with letters,
   # digits, and underscores in the name. sprites and none are not themes

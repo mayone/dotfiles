@@ -1,8 +1,11 @@
 # Miffy and her friends walk and fly behind the text in Ghostty, on a machine
-# that picks them with `sprites miffy` (zsh/.zshrc). ghostty/apply.sh runs
-# ghostty/miffy_shader.py, which reads this file and writes one shader for
-# each table below to ~/.config/ghostty/shaders. After a change, run
-# ghostty/apply.sh again and reload the Ghostty config.
+# that picks them with `sprites miffy`, or in 3D with `sprites miffy3d`
+# (zsh/.zshrc). ghostty/apply.sh runs ghostty/miffy_shader.py and
+# ghostty/miffy3d_shader.py. Both read this file, and each writes one shader
+# for each table below to ~/.config/ghostty/shaders: the first from the
+# sprites/ directory of the repository below, and the second from its
+# sprites3d/ directory. After a change, run ghostty/apply.sh again and reload
+# the Ghostty config.
 
 # The GitHub repository that holds the sprites, and the commit to take them
 # from. gh downloads them, so it needs a login that can read the repository.
