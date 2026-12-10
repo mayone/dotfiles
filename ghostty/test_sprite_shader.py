@@ -2667,6 +2667,32 @@ class GithubSourceTest(unittest.TestCase):
         self.assertEqual(source.page, f"https://github.com/someone/sprites/tree/{SHA}/sprites")
         self.assertIs(source.download, sprite_shader.gh_download)
 
+    # Equivalence Class: another directory of the repository — the URL template and the listing page name that directory
+    def test_source_can_name_another_directory(self):
+        source = sprite_shader.github_source("someone/sprites", SHA, "sprites3d")
+
+        self.assertEqual(
+            source.urls,
+            (f"https://api.github.com/repos/someone/sprites/contents/sprites3d/{{name}}/{{kind}}.gif?ref={SHA}",),
+        )
+        self.assertEqual(source.page, f"https://github.com/someone/sprites/tree/{SHA}/sprites3d")
+
+    # Equivalence Class: a theme without a fixed source that names a directory — the source of the config, in that directory
+    def test_theme_directory_goes_into_the_source_of_the_config(self):
+        configured = sprite_shader.Config(
+            scale=1.0, opacity=1.0, speed=1.0, segment=1.0, contrast=1.0, generations=(),
+            repository="someone/sprites", commit=SHA,
+        )
+        theme = sprite_shader.Theme(
+            "miffy3d", "Miffy 3D", "character", "characters", "group", None, directory="sprites3d", config="miffy"
+        )
+
+        self.assertEqual(
+            sprite_shader.resolve_source(theme, configured),
+            sprite_shader.github_source("someone/sprites", SHA, "sprites3d"),
+        )
+        self.assertEqual((GITHUB.directory, GITHUB.config), ("sprites", None))
+
     # Equivalence Class: a theme with a fixed source, and one without — the fixed source, and the source of the config
     def test_theme_source_wins_over_the_config(self):
         fixed = sprite_shader.Config(scale=1.0, opacity=1.0, speed=1.0, segment=1.0, contrast=1.0, generations=())
