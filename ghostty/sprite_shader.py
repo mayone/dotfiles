@@ -20,6 +20,7 @@ from pathlib import Path
 MAX_SIDE = 96
 MAX_FRAMES = 64
 MAX_COLORS = 15
+MAX_DIRECTIONS = 16
 DEFAULT_SETTINGS = {"scale": 3.0, "opacity": 0.6, "speed": 24.0, "segment": 24.0, "contrast": 3.0}
 BALL_SETTINGS = {"wobble": 11.0, "chase": 9.0, "swap": 300.0}
 SHORTEST_WOBBLE = 3.0
@@ -237,9 +238,9 @@ def fetch_sprites(
         idle = download(url.format(name=name, kind="idle"))
         if idle is None:
             raise ShaderError(f"{name}: the sprite source has a walk sprite but no idle sprite")
-        for kind, data in (("walk", walk), ("idle", idle)):
+        for kind, data, decode in (("walk", walk, decode_strip), ("idle", idle, decode_gif)):
             try:
-                decode_gif(data)
+                decode(data)
             except ShaderError as error:
                 raise ShaderError(f"{name}: the downloaded {kind} sprite is not a usable GIF: {error}") from error
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -356,17 +357,41 @@ def write_atomically(path: Path, data: bytes) -> None:
 
 
 def decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
+    """The side of a square GIF, and its frames."""
+    side, _, frames = _decode(data, most_cells=1)
+    return side, frames
+
+
+def decode_strip(data: bytes) -> tuple[int, int, list[tuple[Pixel, ...]]]:
+    """The side of a cell, the count of cells, and all frames of the first cell, then all frames of the next.
+
+    A walk sprite can hold several square cells side by side in each frame:
+    one for each direction of the walk. A square GIF is one cell.
+    """
+    side, cells, frames = _decode(data, most_cells=MAX_DIRECTIONS)
+    if cells * len(frames) > MAX_FRAMES:
+        raise ShaderError(f"more than {MAX_FRAMES} frames in {cells} directions together")
+    width = side * cells
+    return side, cells, [
+        tuple(frame[row * width + cell * side + column] for row in range(side) for column in range(side))
+        for cell in range(cells)
+        for frame in frames
+    ]
+
+
+def _decode(data: bytes, most_cells: int) -> tuple[int, int, list[tuple[Pixel, ...]]]:
     try:
-        return _decode_gif(data)
+        return _decode_gif(data, most_cells)
     except (IndexError, struct.error) as error:
         raise ShaderError("truncated GIF file") from error
 
 
-def _decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
+def _decode_gif(data: bytes, most_cells: int) -> tuple[int, int, list[tuple[Pixel, ...]]]:
+    """The height of a GIF, how many times as wide it is, and its frames as whole canvases."""
     if data[:6] not in GIF_SIGNATURES:
         raise ShaderError("not a GIF file")
     width, height, flags = struct.unpack_from("<HHB", data, 6)
-    if width != height or width % 8 or not 0 < width <= MAX_SIDE:
+    if height % 8 or not 0 < height <= MAX_SIDE or width % height or not 0 < width // height <= most_cells:
         raise ShaderError(f"unsupported sprite size {width}x{height}")
     position = 13
     global_table = None
@@ -375,7 +400,7 @@ def _decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
         global_table = data[position:position + size]
         position += size
 
-    canvas: list[Pixel] = [None] * (width * width)
+    canvas: list[Pixel] = [None] * (width * height)
     frames = []
     transparent = None
     disposal = 0
@@ -400,7 +425,7 @@ def _decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
         position += 9
         if frame_flags & GIF_INTERLACE_FLAG:
             raise ShaderError("interlaced GIF frames are not supported")
-        if left + frame_width > width or top + frame_height > width:
+        if left + frame_width > width or top + frame_height > height:
             raise ShaderError("GIF frame outside the canvas")
         table = global_table
         if frame_flags & GIF_COLOR_TABLE_FLAG:
@@ -433,7 +458,7 @@ def _decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
 
     if not frames:
         raise ShaderError("GIF file without frames")
-    return width, frames
+    return height, width // height, frames
 
 
 def _color_table_bytes(flags: int) -> int:
@@ -678,19 +703,32 @@ def build_ball(name: str, png: bytes) -> Ball:
 
 @dataclass(frozen=True)
 class Species:
+    """The frames of a sprite as palette indexes.
+
+    A sprite that turns has `directions` walks, at equal steps from a walk
+    toward the viewer, over a walk to the right, to a walk away: `walk` holds
+    all frames of the first direction, then all frames of the next. Each of
+    them walks to the right, as the frames of a sprite with one direction do.
+    """
+
     side: int
     walk: tuple[tuple[int, ...], ...]
     idle: tuple[tuple[int, ...], ...]
     palette: tuple[Color, ...]
+    directions: int = 1
 
 
 def build_species(name: str, walk_gif: bytes, idle_gif: bytes) -> Species:
     colors: dict[Color, int] = {}
     sides = []
     animations = []
+    directions = 1
     for kind, data in (("walk", walk_gif), ("idle", idle_gif)):
         try:
-            side, frames = decode_gif(data)
+            if kind == "walk":
+                side, directions, frames = decode_strip(data)
+            else:
+                side, frames = decode_gif(data)
         except ShaderError as error:
             raise ShaderError(f"{name}: {kind} sprite: {error}") from error
         sides.append(side)
@@ -699,10 +737,11 @@ def build_species(name: str, walk_gif: bytes, idle_gif: bytes) -> Species:
             for frame in frames
         ))
     if sides[0] != sides[1]:
-        raise ShaderError(f"{name}: the walk sprite is {sides[0]} pixels wide and the idle sprite is {sides[1]}")
+        walk = "the walk sprite" if directions == 1 else "a cell of the walk sprite"
+        raise ShaderError(f"{name}: {walk} is {sides[0]} pixels wide and the idle sprite is {sides[1]}")
     if len(colors) > MAX_COLORS:
         raise ShaderError(f"{name}: {len(colors)} colors, a sprite can have {MAX_COLORS}")
-    return Species(sides[0], animations[0], animations[1], tuple(colors))
+    return Species(sides[0], animations[0], animations[1], tuple(colors), directions)
 
 
 def pack_frames(frames: Iterable[Sequence[int]]) -> list[int]:

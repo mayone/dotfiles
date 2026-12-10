@@ -523,7 +523,119 @@ def sprite_gif(side, colored, palette):
     return make_gif(side, [{"pixels": pixels, "transparent": 0}], [WHITE, *palette])
 
 
+def strip_gif(side, cells, frames, palette):
+    """A walk sprite with `cells` directions: each frame maps (cell, position in the cell) to a palette index.
+
+    Each frame clears the canvas after it shows, as the frames of the sprite repositories do.
+    """
+    width = side * cells
+    images = []
+    for colored in frames:
+        pixels = [0] * (width * side)
+        for (cell, position), index in colored.items():
+            row, column = divmod(position, side)
+            pixels[row * width + cell * side + column] = index
+        images.append({"pixels": pixels, "height": side, "transparent": 0, "disposal": 2})
+    return make_gif(width, images, [WHITE, *palette], height=side)
+
+
+class DecodeStripTest(unittest.TestCase):
+    # Equivalence Class: frames that hold three cells side by side — the side of a cell, three cells, and all frames of the first cell, then of the next
+    def test_cells_side_by_side_come_out_cell_after_cell(self):
+        gif = strip_gif(8, 3, [{(0, 0): 1, (1, 1): 1, (2, 2): 1}, {(0, 8): 2, (1, 9): 2, (2, 10): 2}], [RED, GREEN])
+
+        side, cells, frames = sprite_shader.decode_strip(gif)
+
+        self.assertEqual((side, cells), (8, 3))
+        self.assertEqual([len(frame) for frame in frames], [64] * 6)
+        self.assertEqual(
+            [(frame.index(RED), RED) if RED in frame else (frame.index(GREEN), GREEN) for frame in frames],
+            [(0, RED), (8, GREEN), (1, RED), (9, GREEN), (2, RED), (10, GREEN)],
+        )
+
+    # Equivalence Class: a square GIF — one cell, with the frames that decode_gif gives
+    def test_square_gif_is_one_cell(self):
+        gif = sprite_gif(8, {0: 1}, [RED])
+
+        self.assertEqual(sprite_shader.decode_strip(gif), (8, 1, sprite_shader.decode_gif(gif)[1]))
+
+    # Equivalence Class: a width that is no whole number of cells — ShaderError that names the size
+    def test_width_that_is_no_whole_number_of_cells_is_rejected(self):
+        gif = make_gif(20, [{"pixels": [0] * 160, "height": 8}], [RED, GREEN], height=8)
+
+        with self.assertRaisesRegex(ShaderError, "20x8"):
+            sprite_shader.decode_strip(gif)
+
+    # Equivalence Class: a canvas that is higher than it is wide — ShaderError that names the size
+    def test_canvas_higher_than_wide_is_rejected(self):
+        gif = make_gif(8, [{"pixels": [0] * 128, "height": 16}], [RED, GREEN], height=16)
+
+        with self.assertRaisesRegex(ShaderError, "8x16"):
+            sprite_shader.decode_strip(gif)
+
+    # Equivalence Class: a cell side that is not a multiple of 8 — ShaderError that names the size
+    def test_cell_that_does_not_fill_whole_words_is_rejected(self):
+        gif = make_gif(24, [{"pixels": [0] * 288, "height": 12}], [RED, GREEN], height=12)
+
+        with self.assertRaisesRegex(ShaderError, "24x12"):
+            sprite_shader.decode_strip(gif)
+
+    # Equivalence Class: 16 cells — decode; 17 cells — ShaderError that names the size
+    def test_sixteen_cells_are_the_most(self):
+        _, cells, _ = sprite_shader.decode_strip(strip_gif(8, 16, [{(15, 0): 1}], [RED]))
+
+        self.assertEqual(cells, 16)
+        with self.assertRaisesRegex(ShaderError, "136x8"):
+            sprite_shader.decode_strip(strip_gif(8, 17, [{(16, 0): 1}], [RED]))
+
+    # Equivalence Class: the frames of all cells together — 64 decode, and 72 are a ShaderError that names the limit
+    def test_frames_of_all_cells_count_toward_the_limit(self):
+        _, _, frames = sprite_shader.decode_strip(strip_gif(8, 8, [{(0, 0): 1}] * 8, [RED]))
+
+        self.assertEqual(len(frames), 64)
+        with self.assertRaisesRegex(ShaderError, "64 frames"):
+            sprite_shader.decode_strip(strip_gif(8, 9, [{(0, 0): 1}] * 8, [RED]))
+
+    # Equivalence Class: a strip of cells where a plain sprite is needed — ShaderError that names the size
+    def test_strip_is_no_plain_sprite(self):
+        with self.assertRaisesRegex(ShaderError, "24x8"):
+            sprite_shader.decode_gif(strip_gif(8, 3, [{(0, 0): 1}], [RED]))
+
+
 class BuildSpeciesTest(unittest.TestCase):
+    # Equivalence Class: a walk strip of three directions and a square idle sprite — three directions, and the walk frames of each direction in turn
+    def test_walk_strip_gives_a_walk_for_each_direction(self):
+        walk = strip_gif(8, 3, [{(0, 0): 1, (1, 1): 1, (2, 2): 1}, {(0, 3): 1, (1, 4): 1, (2, 5): 1}], [RED])
+        idle = sprite_gif(8, {7: 1}, [RED])
+
+        species = sprite_shader.build_species("miffy", walk, idle)
+
+        self.assertEqual((species.side, species.directions), (8, 3))
+        self.assertEqual([frame.index(1) for frame in species.walk], [0, 3, 1, 4, 2, 5])
+        self.assertEqual(species.idle, ((0,) * 7 + (1,) + (0,) * 56,))
+
+    # Equivalence Class: a square walk sprite — one direction
+    def test_square_walk_has_one_direction(self):
+        walk = sprite_gif(8, {0: 1}, [RED])
+
+        self.assertEqual(sprite_shader.build_species("pikachu", walk, walk).directions, 1)
+
+    # Equivalence Class: an idle sprite that is a strip — ShaderError that names the sprite, the idle animation and the size
+    def test_idle_strip_is_rejected(self):
+        walk = sprite_gif(8, {0: 1}, [RED])
+        idle = strip_gif(8, 3, [{(0, 0): 1}], [RED])
+
+        with self.assertRaisesRegex(ShaderError, "miffy: idle sprite.*24x8"):
+            sprite_shader.build_species("miffy", walk, idle)
+
+    # Equivalence Class: a walk strip whose cells have another side than the idle sprite — ShaderError that names the sprite and both sides
+    def test_cells_of_another_side_than_the_idle_sprite_are_rejected(self):
+        walk = strip_gif(8, 3, [{(0, 0): 1}], [RED])
+        idle = sprite_gif(16, {0: 1}, [RED])
+
+        with self.assertRaisesRegex(ShaderError, "miffy: a cell of the walk sprite is 8 pixels wide and the idle sprite is 16"):
+            sprite_shader.build_species("miffy", walk, idle)
+
     # Equivalence Class: walk and idle frames with overlapping colors — one palette, one index for each color
     def test_walk_and_idle_share_one_palette(self):
         walk = sprite_gif(8, {0: 1, 1: 2}, [RED, GREEN])
@@ -961,6 +1073,26 @@ class FetchSpritesTest(unittest.TestCase):
         )
         self.assertEqual((self.cache / "pichu_walk.gif").read_bytes(), WALK)
         self.assertEqual((self.cache / "pichu_idle.gif").read_bytes(), IDLE)
+
+    # Equivalence Class: a downloaded walk sprite that is a strip of directions — a usable GIF, saved in the cache
+    def test_walk_strip_is_a_usable_download(self):
+        strip = strip_gif(8, 3, [{(0, 0): 1}], [RED])
+        files = {source_url("gen1", "miffy", "walk"): strip, source_url("gen1", "miffy", "idle"): IDLE}
+
+        sprites = sprite_shader.fetch_sprites("miffy", self.cache, self.downloader(files), POKEMON_SOURCE)
+
+        self.assertEqual(sprites, (strip, IDLE))
+        self.assertEqual((self.cache / "miffy_walk.gif").read_bytes(), strip)
+
+    # Equivalence Class: a downloaded idle sprite that is a strip — ShaderError that names the idle sprite, and nothing in the cache
+    def test_idle_strip_is_no_usable_download(self):
+        strip = strip_gif(8, 3, [{(0, 0): 1}], [RED])
+        files = {source_url("gen1", "miffy", "walk"): WALK, source_url("gen1", "miffy", "idle"): strip}
+
+        with self.assertRaisesRegex(ShaderError, "miffy: the downloaded idle sprite is not a usable GIF"):
+            sprite_shader.fetch_sprites("miffy", self.cache, self.downloader(files), POKEMON_SOURCE)
+
+        self.assertFalse(self.cache.exists())
 
     # Equivalence Class: a cache with only the walk sprite — both sprites come from the source again
     def test_half_a_cache_is_downloaded_again(self):
