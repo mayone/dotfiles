@@ -17,13 +17,21 @@ segment = 24
 # of the commit that ghostty/zoo_shader.py pins:
 # https://github.com/mayone/zoo-sprites
 [savanna]
-walk = ["lion", "zebra", "giraffe", "elephant"]
+walk = ["lion", "zebra", "giraffe", "elephant", "hippo"]
 fly = ["bird"]
 
 [polar]
 walk = ["penguin", "penguin", "polar_bear", "seal"]
-fly = ["bird"]
+fly = ["bird", "santa"]
 
 [forest]
 walk = ["bear", "fox", "bunny", "panda"]
 fly = ["butterfly", "owl"]
+
+[jungle]
+walk = ["monkey", "crocodile", "capybara", "flamingo", "peacock"]
+fly = ["butterfly"]
+
+[outback]
+walk = ["kangaroo", "kangaroo"]
+fly = ["bird"]
