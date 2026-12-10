@@ -20,6 +20,7 @@ main() {
   generate_shaders "Pokémon" pokemon_shader.py
   generate_shaders "Poké Ball" pokeball_shader.py
   generate_shaders "Miffy" miffy_shader.py
+  generate_shaders "Zoo" zoo_shader.py
   link_default_sprites
 }
 

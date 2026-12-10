@@ -281,6 +281,23 @@ class SpritesTest(unittest.TestCase):
         self.assertEqual(os.readlink(self.shaders / "miffy.glsl"), "miffy-party.glsl")
         self.assertEqual(os.readlink(self.link), "pokemon.glsl")
 
+    def add_zoo(self):
+        for name in ("zoo-savanna", "zoo-polar"):
+            (self.shaders / f"{name}.glsl").write_text("// shader\n", encoding="utf-8")
+        (self.shaders / "zoo.glsl").symlink_to("zoo-savanna.glsl")
+
+    # Equivalence Class: the zoo theme with two areas — a new shell points zoo.glsl at the other area, and sprites zoo points the link at the theme
+    def test_the_zoo_is_a_theme_that_a_new_shell_moves_to_another_area(self):
+        self.add_zoo()
+
+        moved = self.zsh(zshrc_functions("_zshrc_ghostty_shaders") + "_zshrc_ghostty_shaders\n")
+        picked = self.sprites("zoo")
+
+        self.assertEqual((moved.returncode, moved.stdout, moved.stderr), (0, "", ""))
+        self.assertEqual(os.path.basename(os.readlink(self.shaders / "zoo.glsl")), "zoo-polar.glsl")
+        self.assertEqual((picked.returncode, picked.stderr), (0, ""))
+        self.assertEqual(os.readlink(self.link), "zoo.glsl")
+
 
 if __name__ == "__main__":
     unittest.main()
