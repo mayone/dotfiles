@@ -26,10 +26,11 @@ window-inherit-working-directory = false
 tab-inherit-working-directory = false
 
 # Sprites walk and fly behind the text: Pokémon, three Pokémon with Poké
-# Balls, or Miffy and her friends. ghostty/apply.sh generates the shaders of
-# each theme from ghostty/pokemon.toml, ghostty/pokeball.toml, and
-# ghostty/miffy.toml, and zsh/.zshrc points pokemon.glsl, pokeball.glsl, and
-# miffy.glsl at another shader of theirs for each new window, tab, and split.
+# Balls, Miffy and her friends, or zoo animals. ghostty/apply.sh generates the
+# shaders of each theme from ghostty/pokemon.toml, ghostty/pokeball.toml,
+# ghostty/miffy.toml, and ghostty/zoo.toml, and zsh/.zshrc points pokemon.glsl,
+# pokeball.glsl, miffy.glsl, and zoo.glsl at another shader of theirs for each
+# new window, tab, and split.
 # sprites.glsl points at one theme: apply.sh points it at Pokémon the first time,
 # `sprites <theme>` in zsh/.zshrc at another theme, and `sprites none` turns
 # the background off. `?` skips the file while it does not exist. The path
