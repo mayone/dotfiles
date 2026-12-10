@@ -714,9 +714,10 @@ class Species:
     """The frames of a sprite as palette indexes.
 
     A sprite that turns has `directions` walks, at equal steps from a walk
-    toward the viewer, over a walk to the right, to a walk away: `walk` holds
-    all frames of the first direction, then all frames of the next. Each of
-    them walks to the right, as the frames of a sprite with one direction do.
+    toward the viewer to a walk away. With an odd count, the middle one is a
+    walk to the right. `walk` holds all frames of the first direction, then
+    all frames of the next. Each of them walks to the right, as the frames of
+    a sprite with one direction do.
     """
 
     side: int
@@ -886,10 +887,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
         int walkFrames = WALK_FRAMES[species];
         int tick = int(floor(iTime * FRAMES_PER_SECOND));
         // A species with several directions faces where it walks: direction 0
-        // comes toward the viewer, the middle one goes to the right, and the
-        // last one goes away. It turns there one direction at a time when the
-        // walk starts, and back toward the viewer after it arrives. Its frames
-        // walk to the right, so the mirror below serves a walk to the left
+        // comes toward the viewer and the last one goes away, at equal steps.
+        // It turns there one direction at a time when the walk starts, and
+        // back toward the viewer after it arrives. Its frames walk to the
+        // right, so the mirror below serves a walk to the left
         int direction = 0;
         if (turns > 1) {{
             vec2 way = to - from;
