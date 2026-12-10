@@ -1745,7 +1745,15 @@ TINY = sprite_shader.Species(
     palette=(RED, GREEN, BLUE),
 )
 LARGE = sprite_shader.Species(side=16, walk=((0,) * 256,), idle=((0,) * 256,), palette=(WHITE,))
-SPECIES = {"tiny": TINY, "large": LARGE}
+# Three directions with two walk frames each: frame n has the palette index n + 1 in its first pixel
+TURNING = sprite_shader.Species(
+    side=8,
+    walk=tuple((index,) + (0,) * 63 for index in range(1, 7)),
+    idle=((7,) + (0,) * 63,),
+    palette=(RED, GREEN, BLUE, WHITE, (1, 1, 1), (2, 2, 2), (3, 3, 3)),
+    directions=3,
+)
+SPECIES = {"tiny": TINY, "large": LARGE, "turning": TURNING}
 SETTINGS = sprite_shader.Config(scale=2.0, opacity=0.5, speed=30.0, segment=12.5, contrast=4.5, generations=())
 LINUX = sprite_shader.Platform(linear=True, y_down=False)
 MACOS = sprite_shader.Platform(linear=False, y_down=True)
@@ -1836,6 +1844,32 @@ class RenderShaderTest(unittest.TestCase):
 
         self.assertEqual(integers(shader, "WALK_FRAMES"), [1, 1])
         self.assertEqual(integers(shader, "IDLE_FRAMES"), [2, 1])
+
+    # Equivalence Class: a species that turns next to one that does not — each has the count of its directions, and the count of the walk frames of one direction
+    def test_each_species_has_its_directions(self):
+        shader = render(("tiny", "turning"), ())
+
+        self.assertEqual(integers(shader, "DIRECTIONS"), [1, 3])
+        self.assertEqual(integers(shader, "WALK_FRAMES"), [1, 2])
+        self.assertEqual(integers(shader, "IDLE_FRAMES"), [2, 1])
+
+    # Equivalence Class: the pixels of a species that turns — the walk frames of each direction in turn, then the idle frames
+    def test_walks_of_all_directions_come_before_the_idle_frames(self):
+        packed = words(render(("turning",), ()))
+
+        self.assertEqual(len(packed), 7 * 8)
+        self.assertEqual([packed[frame * 8] for frame in range(7)], [1, 2, 3, 4, 5, 6, 7])
+
+    # Equivalence Class: how a sprite turns — only a species with more than one direction, in 0.4 seconds, toward where it walks down the screen on either platform, and toward the viewer when it does not move
+    def test_only_a_species_with_directions_turns_toward_its_walk(self):
+        shader = render(("tiny", "turning"), ())
+        lines = [line.strip() for line in shader.splitlines()]
+
+        self.assertEqual(float(constant(shader, "TURN_SECONDS")), 0.4)
+        self.assertIn("if (turns > 1) {", lines)
+        self.assertIn("float down = Y_DOWN ? way.y : -way.y;", lines)
+        self.assertIn("float heading = way == vec2(0.0) ? 0.0 : atan(abs(way.x), down);", lines)
+        self.assertEqual(shader.count("const float PI = "), 1)
 
     # Equivalence Class: pixels — packed words of each frame, walk before idle, species in list order
     def test_pixels_are_packed_in_frame_order(self):
@@ -2003,6 +2037,10 @@ class RenderBallsTest(unittest.TestCase):
         for word in ("BALL", "WOBBLE", "CHASE", "SCENE", "BLOCK"):
             with self.subTest(word=word):
                 self.assertNotIn(word, shader)
+
+    # Equivalence Class: a shader with balls — pi once, for the balls and for the turns
+    def test_shader_with_balls_has_pi_once(self):
+        self.assertEqual(render_balls().count("const float PI = "), 1)
 
     # Equivalence Class: two balls with the default ball settings — the count, the settings, and the values derived from them
     def test_ball_settings_become_constants(self):

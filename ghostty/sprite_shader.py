@@ -777,10 +777,15 @@ const float SEGMENT_FACTOR_SPREAD = 0.5;
 const float LONGEST_WALK_SHARE = 0.9;
 const float BACKGROUND_MATCH = 0.02;
 const float BACKGROUND_MISMATCH = 0.08;
+const float TURN_SECONDS = 0.4;
+const float PI = 3.14159265;
 {ball_constants}
 const int SPECIES_OF[SPRITES] = int[SPRITES]({species_of});
 const int SIDE[SPECIES] = int[SPECIES]({sides});
 const int FIRST_WORD[SPECIES] = int[SPECIES]({first_words});
+// A species has the frames of its walk once for each of its directions, then
+// its idle frames. WALK_FRAMES counts the walk frames of one direction
+const int DIRECTIONS[SPECIES] = int[SPECIES]({directions});
 const int WALK_FRAMES[SPECIES] = int[SPECIES]({walk_frames});
 const int IDLE_FRAMES[SPECIES] = int[SPECIES]({idle_frames});
 
@@ -869,9 +874,27 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
         if (local.x < 0.0 || local.y < 0.0 || local.x >= float(side) || local.y >= float(side)) continue;
 
         bool walks = progress < walkShare;
-        int firstFrame = walks ? 0 : WALK_FRAMES[species];
-        int frameCount = walks ? WALK_FRAMES[species] : IDLE_FRAMES[species];
-        int frame = firstFrame + int(floor(iTime * FRAMES_PER_SECOND)) % frameCount;
+        int turns = DIRECTIONS[species];
+        int walkFrames = WALK_FRAMES[species];
+        int tick = int(floor(iTime * FRAMES_PER_SECOND));
+        // A species with several directions faces where it walks: direction 0
+        // comes toward the viewer, the middle one goes to the right, and the
+        // last one goes away. It turns there one direction at a time when the
+        // walk starts, and back toward the viewer after it arrives. Its frames
+        // walk to the right, so the mirror below serves a walk to the left
+        int direction = 0;
+        if (turns > 1) {{
+            vec2 way = to - from;
+            float down = Y_DOWN ? way.y : -way.y;
+            float heading = way == vec2(0.0) ? 0.0 : atan(abs(way.x), down);
+            float since = progress * segment;
+            float turned = clamp(since / TURN_SECONDS, 0.0, 1.0)
+                * (1.0 - clamp((since - walkShare * segment) / TURN_SECONDS, 0.0, 1.0));
+            direction = int(floor(heading / PI * float(turns - 1) * turned + 0.5));
+        }}
+        int frame = walks || direction > 0
+            ? direction * walkFrames + (walks ? tick % walkFrames : 0)
+            : turns * walkFrames + tick % IDLE_FRAMES[species];
         int x = int(local.x);
         int y = Y_DOWN ? int(local.y) : side - 1 - int(local.y);
         if (to.x < from.x) x = side - 1 - x;
@@ -915,7 +938,6 @@ const float PART_GAP = 0.75;
 const float PART_GAP_SHARE = 0.4;
 const float RIM = 0.5;
 const float RIM_SHARE = 0.2;
-const float PI = 3.14159265;
 """
 
 BALL_DATA = """
@@ -1224,7 +1246,8 @@ def render_shader(
         species_of=_glsl_list(names.index(name) for name in sprites),
         sides=_glsl_list(species[name].side for name in names),
         first_words=_glsl_list(first_words),
-        walk_frames=_glsl_list(len(species[name].walk) for name in names),
+        directions=_glsl_list(species[name].directions for name in names),
+        walk_frames=_glsl_list(len(species[name].walk) // species[name].directions for name in names),
         idle_frames=_glsl_list(len(species[name].idle) for name in names),
         palette=_glsl_colors(palette),
         words=len(words),
