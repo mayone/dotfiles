@@ -135,6 +135,11 @@ The repository in `ghostty/miffy.toml` is private. With another login, or withou
 
 To use your own sprites, put them in a GitHub repository as `sprites/<name>/walk.gif` and `sprites/<name>/idle.gif`, set `repository` and `commit` in `ghostty/miffy.toml`, list the names in its tables, and run `ghostty/apply.sh`. A name has letters, digits, and underscores only. Each GIF is square, with a side that is a multiple of 8 and at most 96 pixels, without interlace, and with at most 64 frames. The two files of a sprite have the same size and at most 15 colors together. The frames of `walk.gif` and `idle.gif` face right: the shader mirrors them while a sprite walks left and while it rests after that walk. After a new commit of the sprites, put its SHA into `commit` and run `ghostty/apply.sh` again.
 
+#### Miffy in 3D
+`ghostty/apply.sh` also runs `ghostty/miffy3d_shader.py`, which writes the same groups again as `~/.config/ghostty/shaders/miffy3d-<table>.glsl`, with the link `miffy3d.glsl`. `sprites miffy3d` shows them, and `sprites miffy` goes back to the flat ones. In 3D, a character with depth turns toward where it walks: it turns there in 0.4 seconds when the walk starts, and back toward you after it arrives.
+
+The script reads the same `ghostty/miffy.toml`, and it takes the sprites from `sprites3d/<name>/` of that repository and commit, to `~/.cache/dotfiles/miffy3d-sprites`. There, the `walk.gif` of a sprite that turns holds several square cells side by side in each frame, at most 16: one for each direction of the walk, at equal steps from a walk toward the viewer in the first cell, over a walk to the right in the middle cell, to a walk away in the last cell. Each cell walks to the right, and the shader mirrors it for the directions to the left. All cells of all frames together are at most 64. `idle.gif` stays one square, as large as a cell. A sprite that does not turn has the two files of `sprites/` there, with one cell.
+
 ### Zoo background
 `ghostty/apply.sh` also runs `ghostty/zoo_shader.py`, which writes shaders that draw zoo animals instead of Pokémon: a lion, a penguin, a panda, the sleigh of Santa, and others. They walk, rest, and fly in the same way, and the text stays readable in the same way. Most of them walk as a side view and turn to face you when they rest. `sprites zoo` shows them on this machine: see [Switching the background](#switching-the-background).
 
@@ -149,10 +154,11 @@ To show newer sprites, put the full SHA of a newer commit of the sprite reposito
 `ghostty/test_zoo_shader.py` pins the areas, the commit, and the names of its sprites: update it with either change.
 
 ### Switching the background
-`config.ghostty` loads `~/.config/ghostty/shaders/sprites.glsl`, a link to `pokemon.glsl`, `pokeball.glsl`, `miffy.glsl`, or `zoo.glsl` next to it. The first run of `ghostty/apply.sh` points it at `pokemon.glsl`, and later runs of `ghostty/apply.sh` and `./install.sh` keep it. `sprites` in `zsh/.zshrc` changes it on this machine:
+`config.ghostty` loads `~/.config/ghostty/shaders/sprites.glsl`, a link to `pokemon.glsl`, `pokeball.glsl`, `miffy.glsl`, `miffy3d.glsl`, or `zoo.glsl` next to it. The first run of `ghostty/apply.sh` points it at `pokemon.glsl`, and later runs of `ghostty/apply.sh` and `./install.sh` keep it. `sprites` in `zsh/.zshrc` changes it on this machine:
 
 ```
 sprites miffy     # Miffy and her friends
+sprites miffy3d   # Miffy and her friends in 3D
 sprites zoo       # zoo animals
 sprites pokemon   # Pokémon
 sprites pokeball  # three Pokémon and three Poké Balls
@@ -165,7 +171,7 @@ Tab completes the names. `sprites` takes a theme only when `ghostty/apply.sh` wr
 A machine that was set up before `sprites.glsl` existed has no such link: run `ghostty/apply.sh` once, or Ghostty shows no background after it reloads the config.
 
 ### Tests of the background scripts
-`python3 -m unittest discover -s ghostty -p 'test_*.py'` runs the tests: `test_sprite_shader.py` for `ghostty/sprite_shader.py`, the generator that the backgrounds share, `test_pokemon_shader.py`, `test_pokeball_shader.py`, `test_miffy_shader.py`, and `test_zoo_shader.py` for the four scripts that run it, `test_sprites.py` for `sprites` and the link changes of a new shell in `zsh/.zshrc`, and `test_apply.py` for the generators that `ghostty/apply.sh` runs and the link that it makes. With `glslangValidator` on the `PATH`, two of them also compile shaders.
+`python3 -m unittest discover -s ghostty -p 'test_*.py'` runs the tests: `test_sprite_shader.py` for `ghostty/sprite_shader.py`, the generator that the backgrounds share, `test_pokemon_shader.py`, `test_pokeball_shader.py`, `test_miffy_shader.py`, `test_miffy3d_shader.py`, and `test_zoo_shader.py` for the five scripts that run it, `test_sprites.py` for `sprites` and the link changes of a new shell in `zsh/.zshrc`, and `test_apply.py` for the generators that `ghostty/apply.sh` runs and the link that it makes. With `glslangValidator` on the `PATH`, two of them also compile shaders.
 
 ## Claude Code statusline
 `./install.sh` sets it up. On a machine that is already set up, run:
