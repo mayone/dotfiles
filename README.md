@@ -146,6 +146,8 @@ To change the areas, edit `ghostty/zoo.toml` with names from `sprites/` of the p
 
 To show newer sprites, put the full SHA of a newer commit of the sprite repository into `COMMIT` in `ghostty/zoo_shader.py` and run `ghostty/apply.sh` again.
 
+`ghostty/test_zoo_shader.py` pins the areas, the commit, and the names of its sprites: update it with either change.
+
 ### Switching the background
 `config.ghostty` loads `~/.config/ghostty/shaders/sprites.glsl`, a link to `pokemon.glsl`, `pokeball.glsl`, `miffy.glsl`, or `zoo.glsl` next to it. The first run of `ghostty/apply.sh` points it at `pokemon.glsl`, and later runs of `ghostty/apply.sh` and `./install.sh` keep it. `sprites` in `zsh/.zshrc` changes it on this machine:
 

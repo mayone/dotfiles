@@ -9,11 +9,13 @@ import zoo_shader
 from test_sprite_shader import RED, sprite_gif
 
 SPRITES = f"https://raw.githubusercontent.com/mayone/zoo-sprites/{zoo_shader.COMMIT}/sprites"
+ANIMALS_COMMIT = "c7598129a48a2188cec8f97e75c6bd62f66ce778"
 ANIMALS = {
     "lion", "zebra", "giraffe", "elephant", "hippo", "penguin", "polar_bear", "seal",
     "bear", "panda", "fox", "bunny", "monkey", "crocodile", "capybara", "flamingo", "peacock",
     "kangaroo", "owl", "santa", "bird", "butterfly",
 }
+FLYERS = {"owl", "santa", "bird", "butterfly"}
 
 
 class ZooThemeTest(unittest.TestCase):
@@ -48,7 +50,11 @@ class ZooThemeTest(unittest.TestCase):
         )
         self.assertIs(theme.source.download, sprite_shader.download)
 
-    # Equivalence Class: the zoo.toml of this repository — five areas, the settings of pokemon.toml, and only names that the sprite repository has
+    # Equivalence Class: the pinned commit — the one whose sprites/ holds the names of ANIMALS, so a new commit means reading its names again
+    def test_animals_are_the_names_at_the_pinned_commit(self):
+        self.assertEqual(zoo_shader.COMMIT, ANIMALS_COMMIT)
+
+    # Equivalence Class: the zoo.toml of this repository — the five areas in order, each with its walk and fly lists, the settings of pokemon.toml, and only names that the sprite repository has
     def test_repository_config_loads(self):
         config = sprite_shader.load_config(Path(__file__).with_name("zoo.toml"), zoo_shader.ZOO)
 
@@ -72,6 +78,15 @@ class ZooThemeTest(unittest.TestCase):
         for area in config.generations:
             with self.subTest(area=area.name):
                 self.assertLessEqual(set(area.walk + area.fly), ANIMALS)
+
+    # Equivalence Class: the areas of the zoo.toml of this repository — no flyer of the sprite repository in a walk list, and only flyers in a fly list
+    def test_flyers_fly_and_walkers_walk(self):
+        config = sprite_shader.load_config(Path(__file__).with_name("zoo.toml"), zoo_shader.ZOO)
+
+        for area in config.generations:
+            with self.subTest(area=area.name):
+                self.assertFalse(set(area.walk) & FLYERS)
+                self.assertLessEqual(set(area.fly), FLYERS)
 
     # Equivalence Class: the entry point with a config whose sprites the source has — exit 0, a shader for the area, the zoo.glsl link, and the success line
     def test_entry_point_writes_the_zoo_shaders(self):
