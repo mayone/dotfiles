@@ -281,7 +281,6 @@ class SpritesTest(unittest.TestCase):
         self.assertEqual(os.readlink(self.shaders / "miffy.glsl"), "miffy-party.glsl")
         self.assertEqual(os.readlink(self.link), "pokemon.glsl")
 
-
     def add_zoo(self):
         for name in ("zoo-savanna", "zoo-polar"):
             (self.shaders / f"{name}.glsl").write_text("// shader\n", encoding="utf-8")

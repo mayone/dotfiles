@@ -92,16 +92,19 @@ class ZooThemeTest(unittest.TestCase):
 
         self.assertEqual(code, 1)
         self.assertTrue(stderr.startswith("zoo_shader: cannot download "))
+        self.assertEqual(stderr.count("\n"), 1)
         self.assertFalse(self.out.exists())
 
-    # Equivalence Class: a config that names a repository, as miffy.toml does — refused, because the script pins the source
-    def test_a_repository_key_in_the_config_is_refused(self):
-        self.config.write_text('repository = "someone/sprites"\n[home]\nwalk = ["lion"]\n', encoding="utf-8")
+    # Equivalence Class: a config that names a repository or a commit, as miffy.toml does — refused, because the script pins the source
+    def test_a_repository_or_commit_key_in_the_config_is_refused(self):
+        for key, value in (("repository", "someone/sprites"), ("commit", "a" * 40)):
+            with self.subTest(key=key):
+                self.config.write_text(f'{key} = "{value}"\n[home]\nwalk = ["lion"]\n', encoding="utf-8")
 
-        code, _, stderr = self.run_main(lambda url: None)
+                code, _, stderr = self.run_main(lambda url: None)
 
-        self.assertEqual(code, 1)
-        self.assertIn("unknown setting 'repository'", stderr)
+                self.assertEqual(code, 1)
+                self.assertIn(f"unknown setting '{key}'", stderr)
 
 
 if __name__ == "__main__":

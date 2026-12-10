@@ -189,12 +189,12 @@ gsync() {
 # pokeball.glsl and miffy.glsl at another group, and zoo.glsl at another area,
 # so that the next window, tab, or split shows other sprites than this one.
 # Every link changes, whichever of them sprites.glsl points at.
-# ghostty/apply.sh generates the shaders. Only a
-# shell that Ghostty starts does this: in a tmux or herdr pane, TERM_PROGRAM
-# has another value. zf_ln and zf_mv are builtins, so no process starts, and
-# nothing prints under the instant prompt. The new link gets another name
-# first and then replaces the old one in one rename, so a window that starts
-# at the same time does not find the link missing
+# ghostty/apply.sh generates the shaders. Only a shell that Ghostty starts does
+# this: in a tmux or herdr pane, TERM_PROGRAM has another value. zf_ln and
+# zf_mv are builtins, so no process starts, and nothing prints under the
+# instant prompt. The new link gets another name first and then replaces the
+# old one in one rename, so a window that starts at the same time does not find
+# the link missing
 _zshrc_ghostty_shaders() {
   local link
   local -a shaders
