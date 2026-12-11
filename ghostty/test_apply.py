@@ -103,7 +103,7 @@ class ApplyTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(os.readlink(link), "pokemon.glsl")
 
-    # Equivalence Class: the generators of the four themes, which all succeed or all fail — each runs once: Pokémon, then Poké Ball, then Miffy, then the zoo
+    # Equivalence Class: the generators of the five themes, which all succeed or all fail — each runs once: Pokémon, then Poké Ball, then Miffy, then Miffy in 3D, then the zoo
     def test_every_theme_generator_runs(self):
         for bash in BASHES:
             for generator_exit in (0, 1):
@@ -115,7 +115,10 @@ class ApplyTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(
                         (self.home / "generators.log").read_text(encoding="utf-8").splitlines(),
-                        ["pokemon_shader.py", "pokeball_shader.py", "miffy_shader.py", "zoo_shader.py"],
+                        [
+                            "pokemon_shader.py", "pokeball_shader.py", "miffy_shader.py", "miffy3d_shader.py",
+                            "zoo_shader.py",
+                        ],
                     )
 
 

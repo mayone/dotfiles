@@ -20,6 +20,7 @@ from pathlib import Path
 MAX_SIDE = 96
 MAX_FRAMES = 64
 MAX_COLORS = 15
+MAX_DIRECTIONS = 16
 DEFAULT_SETTINGS = {"scale": 3.0, "opacity": 0.6, "speed": 24.0, "segment": 24.0, "contrast": 3.0}
 BALL_SETTINGS = {"wobble": 11.0, "chase": 9.0, "swap": 300.0}
 SHORTEST_WOBBLE = 3.0
@@ -91,6 +92,12 @@ class Theme:
     group: str
     source: Source | None
     balls: Source | None = None
+    # For a theme whose config names the repository of its sprites: the
+    # directory of that repository that holds them
+    directory: str = "sprites"
+    # The name of the config file, without .toml, of a theme that shares the
+    # config of another theme
+    config: str | None = None
 
 
 @dataclass(frozen=True)
@@ -237,9 +244,9 @@ def fetch_sprites(
         idle = download(url.format(name=name, kind="idle"))
         if idle is None:
             raise ShaderError(f"{name}: the sprite source has a walk sprite but no idle sprite")
-        for kind, data in (("walk", walk), ("idle", idle)):
+        for kind, data, decode in (("walk", walk, decode_strip), ("idle", idle, decode_gif)):
             try:
-                decode_gif(data)
+                decode(data)
             except ShaderError as error:
                 raise ShaderError(f"{name}: the downloaded {kind} sprite is not a usable GIF: {error}") from error
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -282,17 +289,19 @@ def download(url: str) -> bytes | None:
     return data
 
 
-def github_source(repository: str, commit: str) -> Source:
+def github_source(repository: str, commit: str, directory: str = "sprites") -> Source:
     return Source(
         commit=commit,
-        urls=(f"https://api.github.com/repos/{repository}/contents/sprites/{{name}}/{{kind}}.gif?ref={commit}",),
-        page=f"https://github.com/{repository}/tree/{commit}/sprites",
+        urls=(
+            f"https://api.github.com/repos/{repository}/contents/{directory}/{{name}}/{{kind}}.gif?ref={commit}",
+        ),
+        page=f"https://github.com/{repository}/tree/{commit}/{directory}",
         download=gh_download,
     )
 
 
 def resolve_source(theme: Theme, config: Config) -> Source:
-    return theme.source or github_source(config.repository, config.commit)
+    return theme.source or github_source(config.repository, config.commit, theme.directory)
 
 
 def gh_download(
@@ -356,17 +365,41 @@ def write_atomically(path: Path, data: bytes) -> None:
 
 
 def decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
+    """The side of a square GIF, and its frames."""
+    side, _, frames = _decode(data, most_cells=1)
+    return side, frames
+
+
+def decode_strip(data: bytes) -> tuple[int, int, list[tuple[Pixel, ...]]]:
+    """The side of a cell, the count of cells, and all frames of the first cell, then all frames of the next.
+
+    A walk sprite can hold several square cells side by side in each frame:
+    one for each direction of the walk. A square GIF is one cell.
+    """
+    side, cells, frames = _decode(data, most_cells=MAX_DIRECTIONS)
+    if cells * len(frames) > MAX_FRAMES:
+        raise ShaderError(f"more than {MAX_FRAMES} frames in {cells} directions together")
+    width = side * cells
+    return side, cells, [
+        tuple(frame[row * width + cell * side + column] for row in range(side) for column in range(side))
+        for cell in range(cells)
+        for frame in frames
+    ]
+
+
+def _decode(data: bytes, most_cells: int) -> tuple[int, int, list[tuple[Pixel, ...]]]:
     try:
-        return _decode_gif(data)
+        return _decode_gif(data, most_cells)
     except (IndexError, struct.error) as error:
         raise ShaderError("truncated GIF file") from error
 
 
-def _decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
+def _decode_gif(data: bytes, most_cells: int) -> tuple[int, int, list[tuple[Pixel, ...]]]:
+    """The height of a GIF, how many times as wide it is, and its frames as whole canvases."""
     if data[:6] not in GIF_SIGNATURES:
         raise ShaderError("not a GIF file")
     width, height, flags = struct.unpack_from("<HHB", data, 6)
-    if width != height or width % 8 or not 0 < width <= MAX_SIDE:
+    if height % 8 or not 0 < height <= MAX_SIDE or width % height or not 0 < width // height <= most_cells:
         raise ShaderError(f"unsupported sprite size {width}x{height}")
     position = 13
     global_table = None
@@ -375,7 +408,7 @@ def _decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
         global_table = data[position:position + size]
         position += size
 
-    canvas: list[Pixel] = [None] * (width * width)
+    canvas: list[Pixel] = [None] * (width * height)
     frames = []
     transparent = None
     disposal = 0
@@ -400,7 +433,7 @@ def _decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
         position += 9
         if frame_flags & GIF_INTERLACE_FLAG:
             raise ShaderError("interlaced GIF frames are not supported")
-        if left + frame_width > width or top + frame_height > width:
+        if left + frame_width > width or top + frame_height > height:
             raise ShaderError("GIF frame outside the canvas")
         table = global_table
         if frame_flags & GIF_COLOR_TABLE_FLAG:
@@ -433,7 +466,7 @@ def _decode_gif(data: bytes) -> tuple[int, list[tuple[Pixel, ...]]]:
 
     if not frames:
         raise ShaderError("GIF file without frames")
-    return width, frames
+    return height, width // height, frames
 
 
 def _color_table_bytes(flags: int) -> int:
@@ -678,19 +711,33 @@ def build_ball(name: str, png: bytes) -> Ball:
 
 @dataclass(frozen=True)
 class Species:
+    """The frames of a sprite as palette indexes.
+
+    A sprite that turns has `directions` walks, at equal steps from a walk
+    toward the viewer to a walk away. With an odd count, the middle one is a
+    walk to the right. `walk` holds all frames of the first direction, then
+    all frames of the next. Each of them walks to the right, as the frames of
+    a sprite with one direction do.
+    """
+
     side: int
     walk: tuple[tuple[int, ...], ...]
     idle: tuple[tuple[int, ...], ...]
     palette: tuple[Color, ...]
+    directions: int = 1
 
 
 def build_species(name: str, walk_gif: bytes, idle_gif: bytes) -> Species:
     colors: dict[Color, int] = {}
     sides = []
     animations = []
+    directions = 1
     for kind, data in (("walk", walk_gif), ("idle", idle_gif)):
         try:
-            side, frames = decode_gif(data)
+            if kind == "walk":
+                side, directions, frames = decode_strip(data)
+            else:
+                side, frames = decode_gif(data)
         except ShaderError as error:
             raise ShaderError(f"{name}: {kind} sprite: {error}") from error
         sides.append(side)
@@ -699,10 +746,11 @@ def build_species(name: str, walk_gif: bytes, idle_gif: bytes) -> Species:
             for frame in frames
         ))
     if sides[0] != sides[1]:
-        raise ShaderError(f"{name}: the walk sprite is {sides[0]} pixels wide and the idle sprite is {sides[1]}")
+        walk = "the walk sprite" if directions == 1 else "a cell of the walk sprite"
+        raise ShaderError(f"{name}: {walk} is {sides[0]} pixels wide and the idle sprite is {sides[1]}")
     if len(colors) > MAX_COLORS:
         raise ShaderError(f"{name}: {len(colors)} colors, a sprite can have {MAX_COLORS}")
-    return Species(sides[0], animations[0], animations[1], tuple(colors))
+    return Species(sides[0], animations[0], animations[1], tuple(colors), directions)
 
 
 def pack_frames(frames: Iterable[Sequence[int]]) -> list[int]:
@@ -716,7 +764,7 @@ def pack_frames(frames: Iterable[Sequence[int]]) -> list[int]:
     return words
 
 
-SHADER_TEMPLATE = """// Generated by ghostty/{theme}_shader.py from ghostty/{theme}.toml. Do not edit.
+SHADER_TEMPLATE = """// Generated by ghostty/{theme}_shader.py from ghostty/{config}.toml. Do not edit.
 const int SPECIES = {species};
 const int SPRITES = {sprites};
 const int WALKERS = {walkers};
@@ -738,10 +786,15 @@ const float SEGMENT_FACTOR_SPREAD = 0.5;
 const float LONGEST_WALK_SHARE = 0.9;
 const float BACKGROUND_MATCH = 0.02;
 const float BACKGROUND_MISMATCH = 0.08;
+const float TURN_SECONDS = 0.4;
+const float PI = 3.14159265;
 {ball_constants}
 const int SPECIES_OF[SPRITES] = int[SPRITES]({species_of});
 const int SIDE[SPECIES] = int[SPECIES]({sides});
 const int FIRST_WORD[SPECIES] = int[SPECIES]({first_words});
+// A species has the frames of its walk once for each of its directions, then
+// its idle frames. WALK_FRAMES counts the walk frames of one direction
+const int DIRECTIONS[SPECIES] = int[SPECIES]({directions});
 const int WALK_FRAMES[SPECIES] = int[SPECIES]({walk_frames});
 const int IDLE_FRAMES[SPECIES] = int[SPECIES]({idle_frames});
 
@@ -749,7 +802,7 @@ const vec3 PAL[SPECIES * 16] = vec3[SPECIES * 16](
 {palette}
 );
 
-const uint PIX[{words}] = uint[{words}](
+const uvec4 PIX[{quads}] = uvec4[{quads}](
 {pixels}
 );
 {ball_data}
@@ -771,7 +824,8 @@ vec2 waypoint(uint sprite, uint leg, vec2 range) {{
 uint paletteIndex(int species, int frame, int x, int y) {{
     int side = SIDE[species];
     int pixel = (frame * side + y) * side + x;
-    return (PIX[FIRST_WORD[species] + (pixel >> 3)] >> uint((pixel & 7) * 4)) & 15u;
+    int word = FIRST_WORD[species] + (pixel >> 3);
+    return (PIX[word >> 2][word & 3] >> uint((pixel & 7) * 4)) & 15u;
 }}
 
 vec3 toLinear(vec3 color) {{
@@ -830,9 +884,27 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
         if (local.x < 0.0 || local.y < 0.0 || local.x >= float(side) || local.y >= float(side)) continue;
 
         bool walks = progress < walkShare;
-        int firstFrame = walks ? 0 : WALK_FRAMES[species];
-        int frameCount = walks ? WALK_FRAMES[species] : IDLE_FRAMES[species];
-        int frame = firstFrame + int(floor(iTime * FRAMES_PER_SECOND)) % frameCount;
+        int turns = DIRECTIONS[species];
+        int walkFrames = WALK_FRAMES[species];
+        int tick = int(floor(iTime * FRAMES_PER_SECOND));
+        // A species with several directions faces where it walks: direction 0
+        // comes toward the viewer and the last one goes away, at equal steps.
+        // It turns there one direction at a time when the walk starts, and
+        // back toward the viewer after it arrives. Its frames walk to the
+        // right, so the mirror below serves a walk to the left
+        int direction = 0;
+        if (turns > 1) {{
+            vec2 way = to - from;
+            float down = Y_DOWN ? way.y : -way.y;
+            float heading = way == vec2(0.0) ? 0.0 : atan(abs(way.x), down);
+            float since = progress * segment;
+            float turned = clamp(since / TURN_SECONDS, 0.0, 1.0)
+                * (1.0 - clamp((since - walkShare * segment) / TURN_SECONDS, 0.0, 1.0));
+            direction = int(floor(heading / PI * float(turns - 1) * turned + 0.5));
+        }}
+        int frame = walks || direction > 0
+            ? direction * walkFrames + (walks ? tick % walkFrames : 0)
+            : turns * walkFrames + tick % IDLE_FRAMES[species];
         int x = int(local.x);
         int y = Y_DOWN ? int(local.y) : side - 1 - int(local.y);
         if (to.x < from.x) x = side - 1 - x;
@@ -876,7 +948,6 @@ const float PART_GAP = 0.75;
 const float PART_GAP_SHARE = 0.4;
 const float RIM = 0.5;
 const float RIM_SHARE = 0.2;
-const float PI = 3.14159265;
 """
 
 BALL_DATA = """
@@ -1172,6 +1243,7 @@ def render_shader(
     return SHADER_TEMPLATE.format(
         **ball_parts,
         theme=theme.name,
+        config=theme.config or theme.name,
         species=len(names),
         sprites=len(sprites),
         walkers=len(generation.walk),
@@ -1185,11 +1257,12 @@ def render_shader(
         species_of=_glsl_list(names.index(name) for name in sprites),
         sides=_glsl_list(species[name].side for name in names),
         first_words=_glsl_list(first_words),
-        walk_frames=_glsl_list(len(species[name].walk) for name in names),
+        directions=_glsl_list(species[name].directions for name in names),
+        walk_frames=_glsl_list(len(species[name].walk) // species[name].directions for name in names),
         idle_frames=_glsl_list(len(species[name].idle) for name in names),
         palette=_glsl_colors(palette),
-        words=len(words),
-        pixels=_glsl_words(words),
+        quads=len(words) // 4,
+        pixels=_glsl_quads(words),
     )
 
 
@@ -1204,6 +1277,11 @@ def _glsl_colors(colors: Iterable[Color]) -> str:
 def _glsl_words(words: Sequence[int]) -> str:
     rows = [", ".join(f"0x{word:08X}u" for word in words[start:start + 8]) for start in range(0, len(words), 8)]
     return ",\n".join(f"    {row}" for row in rows)
+
+
+def _glsl_quads(words: Sequence[int]) -> str:
+    quads = [words[start:start + 4] for start in range(0, len(words), 4)]
+    return ",\n".join("    uvec4({})".format(", ".join(f"0x{word:08X}u" for word in quad)) for quad in quads)
 
 
 def _glsl_box(box: Box) -> str:
@@ -1242,7 +1320,9 @@ def main(
     shown_config: Callable[[], str | None] = read_ghostty_config,
 ) -> int:
     parser = argparse.ArgumentParser(description=f"Generate the {theme.label} background shaders of Ghostty.")
-    parser.add_argument("--config", type=Path, default=Path(__file__).with_name(f"{theme.name}.toml"))
+    parser.add_argument(
+        "--config", type=Path, default=Path(__file__).with_name(f"{theme.config or theme.name}.toml")
+    )
     parser.add_argument("--out-dir", type=Path, default=Path.home() / ".config" / "ghostty" / "shaders")
     parser.add_argument("--cache-dir", type=Path)
     parser.add_argument("--ball-cache-dir", type=Path)

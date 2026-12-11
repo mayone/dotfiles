@@ -4,6 +4,7 @@ import dataclasses
 import http.server
 import io
 import os
+import random
 import re
 import shutil
 import struct
@@ -523,7 +524,119 @@ def sprite_gif(side, colored, palette):
     return make_gif(side, [{"pixels": pixels, "transparent": 0}], [WHITE, *palette])
 
 
+def strip_gif(side, cells, frames, palette):
+    """A walk sprite with `cells` directions: each frame maps (cell, position in the cell) to a palette index.
+
+    Each frame clears the canvas after it shows, as the frames of the sprite repositories do.
+    """
+    width = side * cells
+    images = []
+    for colored in frames:
+        pixels = [0] * (width * side)
+        for (cell, position), index in colored.items():
+            row, column = divmod(position, side)
+            pixels[row * width + cell * side + column] = index
+        images.append({"pixels": pixels, "height": side, "transparent": 0, "disposal": 2})
+    return make_gif(width, images, [WHITE, *palette], height=side)
+
+
+class DecodeStripTest(unittest.TestCase):
+    # Equivalence Class: frames that hold three cells side by side — the side of a cell, three cells, and all frames of the first cell, then of the next
+    def test_cells_side_by_side_come_out_cell_after_cell(self):
+        gif = strip_gif(8, 3, [{(0, 0): 1, (1, 1): 1, (2, 2): 1}, {(0, 8): 2, (1, 9): 2, (2, 10): 2}], [RED, GREEN])
+
+        side, cells, frames = sprite_shader.decode_strip(gif)
+
+        self.assertEqual((side, cells), (8, 3))
+        self.assertEqual([len(frame) for frame in frames], [64] * 6)
+        self.assertEqual(
+            [(frame.index(RED), RED) if RED in frame else (frame.index(GREEN), GREEN) for frame in frames],
+            [(0, RED), (8, GREEN), (1, RED), (9, GREEN), (2, RED), (10, GREEN)],
+        )
+
+    # Equivalence Class: a square GIF — one cell, with the frames that decode_gif gives
+    def test_square_gif_is_one_cell(self):
+        gif = sprite_gif(8, {0: 1}, [RED])
+
+        self.assertEqual(sprite_shader.decode_strip(gif), (8, 1, sprite_shader.decode_gif(gif)[1]))
+
+    # Equivalence Class: a width that is no whole number of cells — ShaderError that names the size
+    def test_width_that_is_no_whole_number_of_cells_is_rejected(self):
+        gif = make_gif(20, [{"pixels": [0] * 160, "height": 8}], [RED, GREEN], height=8)
+
+        with self.assertRaisesRegex(ShaderError, "20x8"):
+            sprite_shader.decode_strip(gif)
+
+    # Equivalence Class: a canvas that is higher than it is wide — ShaderError that names the size
+    def test_canvas_higher_than_wide_is_rejected(self):
+        gif = make_gif(8, [{"pixels": [0] * 128, "height": 16}], [RED, GREEN], height=16)
+
+        with self.assertRaisesRegex(ShaderError, "8x16"):
+            sprite_shader.decode_strip(gif)
+
+    # Equivalence Class: a cell side that is not a multiple of 8 — ShaderError that names the size
+    def test_cell_that_does_not_fill_whole_words_is_rejected(self):
+        gif = make_gif(24, [{"pixels": [0] * 288, "height": 12}], [RED, GREEN], height=12)
+
+        with self.assertRaisesRegex(ShaderError, "24x12"):
+            sprite_shader.decode_strip(gif)
+
+    # Equivalence Class: 16 cells — decode; 17 cells — ShaderError that names the size
+    def test_sixteen_cells_are_the_most(self):
+        _, cells, _ = sprite_shader.decode_strip(strip_gif(8, 16, [{(15, 0): 1}], [RED]))
+
+        self.assertEqual(cells, 16)
+        with self.assertRaisesRegex(ShaderError, "136x8"):
+            sprite_shader.decode_strip(strip_gif(8, 17, [{(16, 0): 1}], [RED]))
+
+    # Equivalence Class: the frames of all cells together — 64 decode, and 72 are a ShaderError that names the limit
+    def test_frames_of_all_cells_count_toward_the_limit(self):
+        _, _, frames = sprite_shader.decode_strip(strip_gif(8, 8, [{(0, 0): 1}] * 8, [RED]))
+
+        self.assertEqual(len(frames), 64)
+        with self.assertRaisesRegex(ShaderError, "64 frames"):
+            sprite_shader.decode_strip(strip_gif(8, 9, [{(0, 0): 1}] * 8, [RED]))
+
+    # Equivalence Class: a strip of cells where a plain sprite is needed — ShaderError that names the size
+    def test_strip_is_no_plain_sprite(self):
+        with self.assertRaisesRegex(ShaderError, "24x8"):
+            sprite_shader.decode_gif(strip_gif(8, 3, [{(0, 0): 1}], [RED]))
+
+
 class BuildSpeciesTest(unittest.TestCase):
+    # Equivalence Class: a walk strip of three directions and a square idle sprite — three directions, and the walk frames of each direction in turn
+    def test_walk_strip_gives_a_walk_for_each_direction(self):
+        walk = strip_gif(8, 3, [{(0, 0): 1, (1, 1): 1, (2, 2): 1}, {(0, 3): 1, (1, 4): 1, (2, 5): 1}], [RED])
+        idle = sprite_gif(8, {7: 1}, [RED])
+
+        species = sprite_shader.build_species("miffy", walk, idle)
+
+        self.assertEqual((species.side, species.directions), (8, 3))
+        self.assertEqual([frame.index(1) for frame in species.walk], [0, 3, 1, 4, 2, 5])
+        self.assertEqual(species.idle, ((0,) * 7 + (1,) + (0,) * 56,))
+
+    # Equivalence Class: a square walk sprite — one direction
+    def test_square_walk_has_one_direction(self):
+        walk = sprite_gif(8, {0: 1}, [RED])
+
+        self.assertEqual(sprite_shader.build_species("pikachu", walk, walk).directions, 1)
+
+    # Equivalence Class: an idle sprite that is a strip — ShaderError that names the sprite, the idle animation and the size
+    def test_idle_strip_is_rejected(self):
+        walk = sprite_gif(8, {0: 1}, [RED])
+        idle = strip_gif(8, 3, [{(0, 0): 1}], [RED])
+
+        with self.assertRaisesRegex(ShaderError, "miffy: idle sprite.*24x8"):
+            sprite_shader.build_species("miffy", walk, idle)
+
+    # Equivalence Class: a walk strip whose cells have another side than the idle sprite — ShaderError that names the sprite and both sides
+    def test_cells_of_another_side_than_the_idle_sprite_are_rejected(self):
+        walk = strip_gif(8, 3, [{(0, 0): 1}], [RED])
+        idle = sprite_gif(16, {0: 1}, [RED])
+
+        with self.assertRaisesRegex(ShaderError, "miffy: a cell of the walk sprite is 8 pixels wide and the idle sprite is 16"):
+            sprite_shader.build_species("miffy", walk, idle)
+
     # Equivalence Class: walk and idle frames with overlapping colors — one palette, one index for each color
     def test_walk_and_idle_share_one_palette(self):
         walk = sprite_gif(8, {0: 1, 1: 2}, [RED, GREEN])
@@ -961,6 +1074,26 @@ class FetchSpritesTest(unittest.TestCase):
         )
         self.assertEqual((self.cache / "pichu_walk.gif").read_bytes(), WALK)
         self.assertEqual((self.cache / "pichu_idle.gif").read_bytes(), IDLE)
+
+    # Equivalence Class: a downloaded walk sprite that is a strip of directions — a usable GIF, saved in the cache
+    def test_walk_strip_is_a_usable_download(self):
+        strip = strip_gif(8, 3, [{(0, 0): 1}], [RED])
+        files = {source_url("gen1", "miffy", "walk"): strip, source_url("gen1", "miffy", "idle"): IDLE}
+
+        sprites = sprite_shader.fetch_sprites("miffy", self.cache, self.downloader(files), POKEMON_SOURCE)
+
+        self.assertEqual(sprites, (strip, IDLE))
+        self.assertEqual((self.cache / "miffy_walk.gif").read_bytes(), strip)
+
+    # Equivalence Class: a downloaded idle sprite that is a strip — ShaderError that names the idle sprite, and nothing in the cache
+    def test_idle_strip_is_no_usable_download(self):
+        strip = strip_gif(8, 3, [{(0, 0): 1}], [RED])
+        files = {source_url("gen1", "miffy", "walk"): WALK, source_url("gen1", "miffy", "idle"): strip}
+
+        with self.assertRaisesRegex(ShaderError, "miffy: the downloaded idle sprite is not a usable GIF"):
+            sprite_shader.fetch_sprites("miffy", self.cache, self.downloader(files), POKEMON_SOURCE)
+
+        self.assertFalse(self.cache.exists())
 
     # Equivalence Class: a cache with only the walk sprite — both sprites come from the source again
     def test_half_a_cache_is_downloaded_again(self):
@@ -1613,7 +1746,15 @@ TINY = sprite_shader.Species(
     palette=(RED, GREEN, BLUE),
 )
 LARGE = sprite_shader.Species(side=16, walk=((0,) * 256,), idle=((0,) * 256,), palette=(WHITE,))
-SPECIES = {"tiny": TINY, "large": LARGE}
+# Three directions with two walk frames each: frame n has the palette index n + 1 in its first pixel
+TURNING = sprite_shader.Species(
+    side=8,
+    walk=tuple((index,) + (0,) * 63 for index in range(1, 7)),
+    idle=((7,) + (0,) * 63,),
+    palette=(RED, GREEN, BLUE, WHITE, (1, 1, 1), (2, 2, 2), (3, 3, 3)),
+    directions=3,
+)
+SPECIES = {"tiny": TINY, "large": LARGE, "turning": TURNING}
 SETTINGS = sprite_shader.Config(scale=2.0, opacity=0.5, speed=30.0, segment=12.5, contrast=4.5, generations=())
 LINUX = sprite_shader.Platform(linear=True, y_down=False)
 MACOS = sprite_shader.Platform(linear=False, y_down=True)
@@ -1647,6 +1788,31 @@ def integers(shader, name):
 
 def words(shader):
     return [int(value, 16) for value in re.findall(r"0x([0-9A-Fa-f]+)u", array(shader, "PIX"))]
+
+
+PALETTE_INDEX = """uint paletteIndex(int species, int frame, int x, int y) {
+    int side = SIDE[species];
+    int pixel = (frame * side + y) * side + x;
+    int word = FIRST_WORD[species] + (pixel >> 3);
+    return (PIX[word >> 2][word & 3] >> uint((pixel & 7) * 4)) & 15u;
+}
+"""
+
+
+def palette_index(shader):
+    sides = integers(shader, "SIDE")
+    first_words = integers(shader, "FIRST_WORD")
+    quads = [
+        [int(value, 16) for value in re.findall(r"0x([0-9A-Fa-f]+)u", quad)]
+        for quad in re.findall(r"uvec4\(([^()]*)\)", array(shader, "PIX"))
+    ]
+
+    def lookup(species, frame, x, y):
+        pixel = (frame * sides[species] + y) * sides[species] + x
+        word = first_words[species] + (pixel >> 3)
+        return quads[word >> 2][word & 3] >> (pixel & 7) * 4 & 15
+
+    return lookup
 
 
 def colors(shader):
@@ -1705,6 +1871,32 @@ class RenderShaderTest(unittest.TestCase):
         self.assertEqual(integers(shader, "WALK_FRAMES"), [1, 1])
         self.assertEqual(integers(shader, "IDLE_FRAMES"), [2, 1])
 
+    # Equivalence Class: a species that turns next to one that does not — each has the count of its directions, and the count of the walk frames of one direction
+    def test_each_species_has_its_directions(self):
+        shader = render(("tiny", "turning"), ())
+
+        self.assertEqual(integers(shader, "DIRECTIONS"), [1, 3])
+        self.assertEqual(integers(shader, "WALK_FRAMES"), [1, 2])
+        self.assertEqual(integers(shader, "IDLE_FRAMES"), [2, 1])
+
+    # Equivalence Class: the pixels of a species that turns — the walk frames of each direction in turn, then the idle frames
+    def test_walks_of_all_directions_come_before_the_idle_frames(self):
+        packed = words(render(("turning",), ()))
+
+        self.assertEqual(len(packed), 7 * 8)
+        self.assertEqual([packed[frame * 8] for frame in range(7)], [1, 2, 3, 4, 5, 6, 7])
+
+    # Equivalence Class: how a sprite turns — only a species with more than one direction, in 0.4 seconds, toward where it walks down the screen on either platform, and toward the viewer when it does not move
+    def test_only_a_species_with_directions_turns_toward_its_walk(self):
+        shader = render(("tiny", "turning"), ())
+        lines = [line.strip() for line in shader.splitlines()]
+
+        self.assertEqual(float(constant(shader, "TURN_SECONDS")), 0.4)
+        self.assertIn("if (turns > 1) {", lines)
+        self.assertIn("float down = Y_DOWN ? way.y : -way.y;", lines)
+        self.assertIn("float heading = way == vec2(0.0) ? 0.0 : atan(abs(way.x), down);", lines)
+        self.assertEqual(shader.count("const float PI = "), 1)
+
     # Equivalence Class: pixels — packed words of each frame, walk before idle, species in list order
     def test_pixels_are_packed_in_frame_order(self):
         packed = words(render(("tiny", "large"), ()))
@@ -1713,6 +1905,34 @@ class RenderShaderTest(unittest.TestCase):
         self.assertEqual(packed[1:16], [0] * 15)
         self.assertEqual(packed[16], 0xF)
         self.assertEqual(packed[17:], [0] * 71)
+
+    # Equivalence Class: the pixels of two species, 24 and 64 words — an array of 22 elements with four words each
+    def test_four_words_share_an_element(self):
+        self.assertIn("const uvec4 PIX[22] = uvec4[22](", render(("tiny", "large"), ()))
+
+    # Equivalence Class: every pixel of two species whose words all differ — the lookup of the shader finds the palette index that the sprite has there
+    def test_lookup_finds_every_pixel(self):
+        pick = random.Random(41)
+
+        def frames(side, count):
+            return tuple(tuple(pick.choices(range(16), k=side * side)) for _ in range(count))
+
+        species = {
+            "small": sprite_shader.Species(side=8, walk=frames(8, 1), idle=frames(8, 2), palette=(RED,)),
+            "big": sprite_shader.Species(side=16, walk=frames(16, 2), idle=frames(16, 1), palette=(RED,)),
+        }
+
+        shader = sprite_shader.render_shader(
+            sprite_shader.Generation("kanto", ("small", "big"), ()), species, SETTINGS, LINUX, THEME
+        )
+
+        self.assertIn(PALETTE_INDEX, shader)
+        lookup = palette_index(shader)
+        for number, entry in enumerate(species.values()):
+            for frame, pixels in enumerate(entry.walk + entry.idle):
+                with self.subTest(species=number, frame=frame):
+                    cells = [(x, y) for y in range(entry.side) for x in range(entry.side)]
+                    self.assertEqual([lookup(number, frame, x, y) for x, y in cells], list(pixels))
 
     # Equivalence Class: palettes — sixteen entries for each species, entry 0 unused, then the colors
     def test_each_species_has_sixteen_palette_entries(self):
@@ -1871,6 +2091,10 @@ class RenderBallsTest(unittest.TestCase):
         for word in ("BALL", "WOBBLE", "CHASE", "SCENE", "BLOCK"):
             with self.subTest(word=word):
                 self.assertNotIn(word, shader)
+
+    # Equivalence Class: a shader with balls — pi once, for the balls and for the turns
+    def test_shader_with_balls_has_pi_once(self):
+        self.assertEqual(render_balls().count("const float PI = "), 1)
 
     # Equivalence Class: two balls with the default ball settings — the count, the settings, and the values derived from them
     def test_ball_settings_become_constants(self):
@@ -2496,6 +2720,32 @@ class GithubSourceTest(unittest.TestCase):
         )
         self.assertEqual(source.page, f"https://github.com/someone/sprites/tree/{SHA}/sprites")
         self.assertIs(source.download, sprite_shader.gh_download)
+
+    # Equivalence Class: another directory of the repository — the URL template and the listing page name that directory
+    def test_source_can_name_another_directory(self):
+        source = sprite_shader.github_source("someone/sprites", SHA, "sprites3d")
+
+        self.assertEqual(
+            source.urls,
+            (f"https://api.github.com/repos/someone/sprites/contents/sprites3d/{{name}}/{{kind}}.gif?ref={SHA}",),
+        )
+        self.assertEqual(source.page, f"https://github.com/someone/sprites/tree/{SHA}/sprites3d")
+
+    # Equivalence Class: a theme without a fixed source that names a directory — the source of the config, in that directory
+    def test_theme_directory_goes_into_the_source_of_the_config(self):
+        configured = sprite_shader.Config(
+            scale=1.0, opacity=1.0, speed=1.0, segment=1.0, contrast=1.0, generations=(),
+            repository="someone/sprites", commit=SHA,
+        )
+        theme = sprite_shader.Theme(
+            "miffy3d", "Miffy 3D", "character", "characters", "group", None, directory="sprites3d", config="miffy"
+        )
+
+        self.assertEqual(
+            sprite_shader.resolve_source(theme, configured),
+            sprite_shader.github_source("someone/sprites", SHA, "sprites3d"),
+        )
+        self.assertEqual((GITHUB.directory, GITHUB.config), ("sprites", None))
 
     # Equivalence Class: a theme with a fixed source, and one without — the fixed source, and the source of the config
     def test_theme_source_wins_over_the_config(self):
