@@ -1,6 +1,7 @@
 import base64
 import contextlib
 import dataclasses
+import hashlib
 import http.server
 import io
 import os
@@ -2146,6 +2147,121 @@ class RenderShaderTest(unittest.TestCase):
         mirrors = [line.strip() for line in shader.splitlines() if "side - 1 - x" in line]
 
         self.assertEqual(mirrors, ["if (to.x < from.x) x = side - 1 - x;"])
+
+
+# A sprite with shadows: its second pixel is in shade, and its third pixel is its shadow on the ground
+SHADOWED = sprite_shader.Species(
+    side=8,
+    walk=((1, 2, 3) + (0,) * 61,),
+    idle=((1, 2, 3) + (0,) * 61,),
+    palette=(RED, RED, None),
+    shaded=(RED, GREEN, BLUE),
+)
+SHADERS_BEFORE_SHADOWS = {
+    "linux": "1b58f90d45fae0f0111985107ac933eb9e7403cebe80dfe91cee421a033c0c4a",
+    "macos": "6d20e80bac6261e65ae0274c2bf9f61cf36d18843d449df173cfc4ecbfff76e4",
+    "balls": "b50829f9e34820341beb519dfc6696ca501eb07571a10c28fa4841e298a81d46",
+}
+
+
+def render_shadowed(walk, platform=LINUX):
+    return sprite_shader.render_shader(
+        sprite_shader.Generation("kanto", walk, ()), {**SPECIES, "shadowed": SHADOWED}, SETTINGS, platform, THEME
+    )
+
+
+def palette_colors(shader, name):
+    return [
+        None if match[0].startswith("-") else tuple(round(float(part) * 255) for part in match)
+        for match in re.findall(r"vec3\((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\)", array(shader, name))
+    ]
+
+
+class ShadowsShaderTest(unittest.TestCase):
+    # Equivalence Class: a generation with no sprite that has shadows — the shader that the generator wrote before it knew shadows, byte for byte
+    def test_generation_without_shadows_gets_the_shader_of_before(self):
+        shaders = {
+            "linux": render(("tiny", "large", "turning"), ("large",), LINUX),
+            "macos": render(("tiny", "large", "turning"), ("large",), MACOS),
+            "balls": render_balls(),
+        }
+
+        for name, shader in shaders.items():
+            with self.subTest(shader=name):
+                self.assertEqual(hashlib.sha256(shader.encode()).hexdigest(), SHADERS_BEFORE_SHADOWS[name])
+                self.assertNotIn("SHADED", shader)
+
+    # Equivalence Class: a generation whose sprites have pictures with shadows that are their flat pictures — the shader of a generation without shadows
+    def test_shadows_that_change_no_color_add_nothing(self):
+        same = dataclasses.replace(TINY, shaded=TINY.palette)
+
+        shader = sprite_shader.render_shader(
+            sprite_shader.Generation("kanto", ("tiny", "large"), ()), {**SPECIES, "tiny": same}, SETTINGS, LINUX, THEME
+        )
+
+        self.assertEqual(shader, render(("tiny", "large"), ()))
+
+    # Equivalence Class: a generation with a sprite that has shadows — a second palette of sixteen entries a species, with the colors of the pictures with shadows
+    def test_shadows_get_a_second_palette(self):
+        shader = render_shadowed(("shadowed", "tiny"))
+
+        self.assertEqual(len(palette_colors(shader, "SHADED")), 32)
+        self.assertEqual(palette_colors(shader, "SHADED")[1:4], [RED, GREEN, BLUE])
+        self.assertEqual(len(palette_colors(shader, "PAL")), 32)
+
+    # Equivalence Class: an index that the flat pictures have no pixel for — a negative color in the flat palette, and the shader draws no pixel for a negative color
+    def test_pixel_of_one_palette_only_is_negative_in_the_other(self):
+        shader = render_shadowed(("shadowed",))
+
+        self.assertEqual(palette_colors(shader, "PAL")[1:4], [RED, RED, None])
+        self.assertIn("vec3(-1.0000, -1.0000, -1.0000)", array(shader, "PAL"))
+        self.assertIn("if (color.r < 0.0) continue;", shader)
+
+    # Equivalence Class: a species without shadows next to one with them — the same colors in both palettes, so it looks the same on every theme
+    def test_species_without_shadows_has_the_same_colors_in_both_palettes(self):
+        shader = render_shadowed(("shadowed", "tiny"))
+
+        self.assertEqual(palette_colors(shader, "SHADED")[17:20], [RED, GREEN, BLUE])
+        self.assertEqual(palette_colors(shader, "SHADED")[16:], palette_colors(shader, "PAL")[16:])
+
+    # Equivalence Class: the pixels of a sprite with shadows — the words that the same pixels take without a second palette
+    def test_shadows_add_no_pixel_words(self):
+        plain = dataclasses.replace(SHADOWED, palette=(RED, RED, RED), shaded=None)
+        without = sprite_shader.render_shader(
+            sprite_shader.Generation("kanto", ("shadowed", "tiny"), ()), {**SPECIES, "shadowed": plain}, SETTINGS, LINUX, THEME
+        )
+
+        shader = render_shadowed(("shadowed", "tiny"))
+
+        self.assertEqual(array(shader, "PIX"), array(without, "PIX"))
+        self.assertEqual(integers(shader, "FIRST_WORD"), integers(without, "FIRST_WORD"))
+
+    # Equivalence Class: which palette a pixel takes — the one with shadows on a light theme, and a light theme is one whose text keepTextReadable leaves as it is
+    def test_light_theme_takes_the_palette_with_shadows(self):
+        shader = render_shadowed(("shadowed",))
+        same_test = "luminance(toLinear(iForegroundColor)) <= luminance(toLinear(iBackgroundColor))"
+
+        self.assertIn(f"bool lightTheme() {{\n    return {same_test};\n}}", shader)
+        self.assertIn("float text = luminance(toLinear(iForegroundColor));", shader)
+        self.assertIn("if (text <= luminance(toLinear(iBackgroundColor))) return linearColor;", shader)
+        self.assertIn(
+            "vec3 color = lightTheme() ? SHADED[species * 16 + int(index)] : PAL[species * 16 + int(index)];", shader
+        )
+        self.assertIn("mix(shown, color, OPACITY * onBackground)", shader)
+        self.assertNotIn("mix(shown, PAL[", shader)
+
+    # Equivalence Class: a rendered shader with shadows and the uniforms of Ghostty — it compiles as GLSL 4.30
+    @unittest.skipUnless(shutil.which("glslangValidator"), "glslangValidator is not installed")
+    def test_shader_with_shadows_compiles(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for platform in (LINUX, MACOS):
+            with self.subTest(platform=platform):
+                source = directory / "miffy3d.frag"
+                source.write_text(UNIFORMS + render_shadowed(("shadowed", "tiny", "turning"), platform))
+
+                result = subprocess.run(["glslangValidator", str(source)], capture_output=True, text=True)
+
+                self.assertEqual(result.returncode, 0, result.stdout)
 
 
 def floats(text):

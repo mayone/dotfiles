@@ -870,7 +870,7 @@ const int IDLE_FRAMES[SPECIES] = int[SPECIES]({idle_frames});
 const vec3 PAL[SPECIES * 16] = vec3[SPECIES * 16](
 {palette}
 );
-
+{shaded_palette}
 const uvec4 PIX[{quads}] = uvec4[{quads}](
 {pixels}
 );
@@ -921,7 +921,7 @@ vec3 keepTextReadable(vec3 linearColor) {{
     float backdrop = luminance(linearColor);
     return backdrop > brightest ? linearColor * (brightest / backdrop) : linearColor;
 }}
-{ball_functions}
+{light_theme}{ball_functions}
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
     vec4 terminal = texture(iChannel0, fragCoord / iResolution.xy);
     fragColor = terminal;
@@ -979,13 +979,45 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
         if (to.x < from.x) x = side - 1 - x;
         uint index = paletteIndex(species, frame, x, y);
         if (index == 0u) continue;
-
-        vec3 blended = keepTextReadable(toLinear(mix(shown, PAL[species * 16 + int(index)], OPACITY * onBackground)));
+{pick_color}
+        vec3 blended = keepTextReadable(toLinear(mix(shown, {color}, OPACITY * onBackground)));
         fragColor.rgb = LINEAR ? blended : toEncoded(blended);
     }}
 }}
 """
 
+
+# The parts of a shader that has a sprite with shadows. A light theme shows
+# the pictures with a shade and a shadow, and a dark theme the flat ones: a
+# shade does not show well on a dark background, and a shadow is lighter than
+# such a background. Both sets of pictures share the pixels of PIX
+SHADED_PALETTE = """
+// The colors of the same indexes in the pictures with a shade and a shadow,
+// which a light theme shows. A negative color, here or in PAL, is a pixel
+// that the pictures of that palette do not have
+const vec3 SHADED[SPECIES * 16] = vec3[SPECIES * 16](
+{shaded}
+);
+"""
+
+LIGHT_THEME = """
+// A light theme: its default text is not brighter than its background, as in
+// keepTextReadable
+bool lightTheme() {
+    return luminance(toLinear(iForegroundColor)) <= luminance(toLinear(iBackgroundColor));
+}
+"""
+
+PICK_COLOR = """        vec3 color = lightTheme() ? SHADED[species * 16 + int(index)] : PAL[species * 16 + int(index)];
+        if (color.r < 0.0) continue;
+"""
+
+NO_SHADOWS = {
+    "shaded_palette": "",
+    "light_theme": "",
+    "pick_color": "",
+    "color": "PAL[species * 16 + int(index)]",
+}
 
 BALL_CONSTANTS = """
 const int BALLS = {balls};
@@ -1295,7 +1327,8 @@ def render_shader(
     sprites = generation.walk + generation.fly
     names = list(dict.fromkeys(sprites))
     first_words = []
-    palette: list[Color] = []
+    palette: list[Color | None] = []
+    shaded: list[Color | None] = []
     words: list[int] = []
     first_word_of: dict[tuple[int, ...], int] = {}
     for name in names:
@@ -1305,12 +1338,23 @@ def render_shader(
             first_word_of[packed] = len(words)
             words.extend(packed)
         first_words.append(first_word_of[packed])
-        palette += [(0, 0, 0), *entry.palette, *[(0, 0, 0)] * (MAX_COLORS - len(entry.palette))]
+        unused = [(0, 0, 0)] * (MAX_COLORS - len(entry.palette))
+        palette += [(0, 0, 0), *entry.palette, *unused]
+        shaded += [(0, 0, 0), *(entry.shaded or entry.palette), *unused]
+    shadow_parts = NO_SHADOWS
+    if any(species[name].shaded not in (None, species[name].palette) for name in names):
+        shadow_parts = {
+            "shaded_palette": SHADED_PALETTE.format(shaded=_glsl_colors(shaded)),
+            "light_theme": LIGHT_THEME,
+            "pick_color": PICK_COLOR,
+            "color": "color",
+        }
     ball_parts = NO_BALLS
     if config.balls:
         ball_parts = _render_balls(generation, [species[name] for name in sprites[:2]], config, balls or {})
     return SHADER_TEMPLATE.format(
         **ball_parts,
+        **shadow_parts,
         theme=theme.name,
         config=theme.config or theme.name,
         species=len(names),
@@ -1339,8 +1383,12 @@ def _glsl_list(values: Iterable[int]) -> str:
     return ", ".join(str(value) for value in values)
 
 
-def _glsl_colors(colors: Iterable[Color]) -> str:
-    return ",\n".join("    vec3({:.4f}, {:.4f}, {:.4f})".format(*(part / 255 for part in color)) for color in colors)
+def _glsl_colors(colors: Iterable[Color | None]) -> str:
+    """One vec3 a line. A pixel that a palette does not have is a negative color."""
+    return ",\n".join(
+        "    vec3({:.4f}, {:.4f}, {:.4f})".format(*((-1.0,) * 3 if color is None else (part / 255 for part in color)))
+        for color in colors
+    )
 
 
 def _glsl_words(words: Sequence[int]) -> str:
