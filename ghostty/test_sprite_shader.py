@@ -707,6 +707,21 @@ class BuildSpeciesTest(unittest.TestCase):
         self.assertEqual(species.walk, ((1,) + (0,) * 63, (0, 2) + (0,) * 7 + (3,) + (0,) * 54))
         self.assertEqual((species.palette, species.shaded), ((RED, RED, None), (RED, GREEN, BLUE)))
 
+    # Equivalence Class: pictures with shadows for one of the two animations — the other animation pairs with itself, and the sprite has its second palette
+    def test_shadows_for_one_animation_pair_the_other_with_itself(self):
+        walk = sprite_gif(8, {0: 1}, [RED])
+        idle = sprite_gif(8, {1: 1}, [RED])
+        shaded_walk = sprite_gif(8, {0: 2}, [RED, GREEN])
+        shaded_idle = sprite_gif(8, {1: 2}, [RED, GREEN])
+
+        walks = sprite_shader.build_species("miffy", walk, idle, shaded_walk)
+        rests = sprite_shader.build_species("miffy", walk, idle, None, shaded_idle)
+
+        self.assertEqual((walks.palette, walks.shaded), ((RED, RED), (GREEN, RED)))
+        self.assertEqual((walks.walk, walks.idle), (((1,) + (0,) * 63,), ((0, 2) + (0,) * 62,)))
+        self.assertEqual((rests.palette, rests.shaded), ((RED, RED), (RED, GREEN)))
+        self.assertEqual((rests.walk, rests.idle), (((1,) + (0,) * 63,), ((0, 2) + (0,) * 62,)))
+
     # Equivalence Class: a flat pixel where the picture with shadows has nothing — an index with no color with shadows
     def test_flat_pixel_without_a_pixel_with_shadows_has_no_second_color(self):
         walk = sprite_gif(8, {0: 1, 1: 1}, [RED])
@@ -716,7 +731,7 @@ class BuildSpeciesTest(unittest.TestCase):
 
         self.assertEqual((species.palette, species.shaded), ((RED, RED), (RED, None)))
 
-    # Equivalence Class: pictures with shadows of another side, another count of directions or another count of frames — ShaderError that names the sprite and the animation
+    # Equivalence Class: pictures with shadows of another side, another count of directions or another count of frames, also where the cells of all frames together are as many — ShaderError that names the sprite and the animation
     def test_shadows_of_another_shape_are_rejected(self):
         walk = strip_gif(8, 2, [{(0, 0): 1}, {(1, 1): 1}], [RED])
         idle = sprite_gif(8, {7: 1}, [RED])
@@ -724,6 +739,7 @@ class BuildSpeciesTest(unittest.TestCase):
             ("a larger side", walk, sprite_gif(16, {7: 1}, [RED]), "idle"),
             ("a direction more", strip_gif(8, 3, [{(0, 0): 1}, {(1, 1): 1}], [RED]), idle, "walk"),
             ("a frame less", strip_gif(8, 2, [{(0, 0): 1}], [RED]), idle, "walk"),
+            ("the same count of cells in other directions", strip_gif(8, 4, [{(0, 0): 1}], [RED]), idle, "walk"),
         ):
             with self.subTest(shadows=label):
                 with self.assertRaisesRegex(ShaderError, f"miffy: the {animation} sprite with shadows"):
