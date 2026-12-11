@@ -13,7 +13,7 @@
 # skips the Miffy shaders. To use your own sprites, name your repository and a
 # commit of it here: README.md has the layout and the limits of the GIF files
 repository = "mayone/miffy-sprites"
-commit = "740d12f28633ea3ae5f5a83e79cbe769eddaad8b"
+commit = "059c136b199e2ce8a1b9e325a84a7405d244cc78"
 
 # The same five settings as in ghostty/pokemon.toml, which explains them
 scale = 3
