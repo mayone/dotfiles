@@ -81,6 +81,9 @@ class Source:
     urls: tuple[str, ...]
     page: str
     download: Callable[[str], bytes | None]
+    # For a source that has each sprite a second time, with a shade and a
+    # shadow: where those files are. A light theme shows them
+    shaded_urls: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -95,6 +98,9 @@ class Theme:
     # For a theme whose config names the repository of its sprites: the
     # directory of that repository that holds them
     directory: str = "sprites"
+    # The directory of that repository that holds the same sprites with a
+    # shade and a shadow, when it has one
+    shaded_directory: str | None = None
     # The name of the config file, without .toml, of a theme that shares the
     # config of another theme
     config: str | None = None
@@ -232,28 +238,47 @@ def read_ghostty_config(executables: Sequence[str] | None = None) -> str | None:
 
 def fetch_sprites(
     name: str, cache_dir: Path, download: Callable[[str], bytes | None], source: Source
-) -> tuple[bytes, bytes]:
-    walk_path = cache_dir / f"{name}_walk.gif"
-    idle_path = cache_dir / f"{name}_idle.gif"
-    if walk_path.is_file() and idle_path.is_file():
-        return walk_path.read_bytes(), idle_path.read_bytes()
-    for url in source.urls:
+) -> tuple[bytes, ...]:
+    """The walk and idle GIFs of a sprite, then its walk and idle GIFs with shadows if the source has those."""
+    kinds = ["walk", "idle"] + (["walk_shaded", "idle_shaded"] if source.shaded_urls else [])
+    paths = [cache_dir / f"{name}_{kind}.gif" for kind in kinds]
+    if all(path.is_file() for path in paths):
+        return tuple(path.read_bytes() for path in paths)
+    sprites = _download_pair(name, download, source.urls, "")
+    if sprites is None:
+        raise ShaderError(f"{name}: not in the sprite source, see the names at {source.page}")
+    if source.shaded_urls:
+        shaded = _download_pair(name, download, source.shaded_urls, " with shadows")
+        if shaded is None:
+            raise ShaderError(f"{name}: the sprite source has no walk sprite with shadows")
+        sprites += shaded
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    for path, data in zip(paths, sprites):
+        write_atomically(path, data)
+    return sprites
+
+
+def _download_pair(
+    name: str, download: Callable[[str], bytes | None], urls: Sequence[str], suffix: str
+) -> tuple[bytes, bytes] | None:
+    for url in urls:
         walk = download(url.format(name=name, kind="walk"))
         if walk is None:
             continue
         idle = download(url.format(name=name, kind="idle"))
         if idle is None:
-            raise ShaderError(f"{name}: the sprite source has a walk sprite but no idle sprite")
+            raise ShaderError(
+                f"{name}: the sprite source has a walk sprite{suffix} but no idle sprite{suffix}"
+            )
         for kind, data, decode in (("walk", walk, decode_strip), ("idle", idle, decode_gif)):
             try:
                 decode(data)
             except ShaderError as error:
-                raise ShaderError(f"{name}: the downloaded {kind} sprite is not a usable GIF: {error}") from error
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        write_atomically(walk_path, walk)
-        write_atomically(idle_path, idle)
+                raise ShaderError(
+                    f"{name}: the downloaded {kind} sprite{suffix} is not a usable GIF: {error}"
+                ) from error
         return walk, idle
-    raise ShaderError(f"{name}: not in the sprite source, see the names at {source.page}")
+    return None
 
 
 def fetch_ball(name: str, cache_dir: Path, download: Callable[[str], bytes | None], source: Source) -> bytes:
@@ -289,19 +314,25 @@ def download(url: str) -> bytes | None:
     return data
 
 
-def github_source(repository: str, commit: str, directory: str = "sprites") -> Source:
+def github_source(
+    repository: str, commit: str, directory: str = "sprites", shaded_directory: str | None = None
+) -> Source:
+    def urls(folder: str) -> tuple[str, ...]:
+        return (f"https://api.github.com/repos/{repository}/contents/{folder}/{{name}}/{{kind}}.gif?ref={commit}",)
+
     return Source(
         commit=commit,
-        urls=(
-            f"https://api.github.com/repos/{repository}/contents/{directory}/{{name}}/{{kind}}.gif?ref={commit}",
-        ),
+        urls=urls(directory),
         page=f"https://github.com/{repository}/tree/{commit}/{directory}",
         download=gh_download,
+        shaded_urls=urls(shaded_directory) if shaded_directory else (),
     )
 
 
 def resolve_source(theme: Theme, config: Config) -> Source:
-    return theme.source or github_source(config.repository, config.commit, theme.directory)
+    return theme.source or github_source(
+        config.repository, config.commit, theme.directory, theme.shaded_directory
+    )
 
 
 def gh_download(
@@ -723,34 +754,72 @@ class Species:
     side: int
     walk: tuple[tuple[int, ...], ...]
     idle: tuple[tuple[int, ...], ...]
-    palette: tuple[Color, ...]
+    palette: tuple[Color | None, ...]
     directions: int = 1
+    # For a sprite that also has pictures with a shade and a shadow: the
+    # color of each index in those pictures. A light theme shows them. An
+    # index is one pair of a flat color and a color with shadows, and None
+    # in a palette is a pixel that its pictures do not have
+    shaded: tuple[Color | None, ...] | None = None
 
 
-def build_species(name: str, walk_gif: bytes, idle_gif: bytes) -> Species:
-    colors: dict[Color, int] = {}
+def build_species(
+    name: str,
+    walk_gif: bytes,
+    idle_gif: bytes,
+    shaded_walk_gif: bytes | None = None,
+    shaded_idle_gif: bytes | None = None,
+) -> Species:
+    colors: dict[tuple[Pixel, Pixel], int] = {}
     sides = []
     animations = []
     directions = 1
-    for kind, data in (("walk", walk_gif), ("idle", idle_gif)):
-        try:
-            if kind == "walk":
-                side, directions, frames = decode_strip(data)
-            else:
-                side, frames = decode_gif(data)
-        except ShaderError as error:
-            raise ShaderError(f"{name}: {kind} sprite: {error}") from error
+    for kind, data, shaded_data in (("walk", walk_gif, shaded_walk_gif), ("idle", idle_gif, shaded_idle_gif)):
+        shape = _decode_animation(name, f"{kind} sprite", kind, data)
+        shaded_shape = shape
+        if shaded_data is not None:
+            shaded_shape = _decode_animation(name, f"{kind} sprite with shadows", kind, shaded_data)
+            if (shaded_shape[0], shaded_shape[1], len(shaded_shape[2])) != (shape[0], shape[1], len(shape[2])):
+                raise ShaderError(
+                    f"{name}: the {kind} sprite with shadows does not have the size, the directions "
+                    f"and the frames of the {kind} sprite"
+                )
+        side, cells, frames = shape
+        if kind == "walk":
+            directions = cells
         sides.append(side)
         animations.append(tuple(
-            tuple(0 if pixel is None else colors.setdefault(pixel, len(colors) + 1) for pixel in frame)
-            for frame in frames
+            tuple(
+                0 if pair == (None, None) else colors.setdefault(pair, len(colors) + 1)
+                for pair in zip(frame, shaded_frame)
+            )
+            for frame, shaded_frame in zip(frames, shaded_shape[2])
         ))
     if sides[0] != sides[1]:
         walk = "the walk sprite" if directions == 1 else "a cell of the walk sprite"
         raise ShaderError(f"{name}: {walk} is {sides[0]} pixels wide and the idle sprite is {sides[1]}")
     if len(colors) > MAX_COLORS:
         raise ShaderError(f"{name}: {len(colors)} colors, a sprite can have {MAX_COLORS}")
-    return Species(sides[0], animations[0], animations[1], tuple(colors), directions)
+    has_shadows = shaded_walk_gif is not None or shaded_idle_gif is not None
+    return Species(
+        sides[0],
+        animations[0],
+        animations[1],
+        tuple(flat for flat, _ in colors),
+        directions,
+        tuple(shaded for _, shaded in colors) if has_shadows else None,
+    )
+
+
+def _decode_animation(name: str, label: str, kind: str, data: bytes) -> tuple[int, int, list[tuple[Pixel, ...]]]:
+    """The side of a cell, the count of directions, and the frames of a walk or an idle GIF."""
+    try:
+        if kind == "walk":
+            return decode_strip(data)
+        side, frames = decode_gif(data)
+        return side, 1, frames
+    except ShaderError as error:
+        raise ShaderError(f"{name}: {label}: {error}") from error
 
 
 def pack_frames(frames: Iterable[Sequence[int]]) -> list[int]:
@@ -801,7 +870,7 @@ const int IDLE_FRAMES[SPECIES] = int[SPECIES]({idle_frames});
 const vec3 PAL[SPECIES * 16] = vec3[SPECIES * 16](
 {palette}
 );
-
+{shaded_palette}
 const uvec4 PIX[{quads}] = uvec4[{quads}](
 {pixels}
 );
@@ -852,7 +921,7 @@ vec3 keepTextReadable(vec3 linearColor) {{
     float backdrop = luminance(linearColor);
     return backdrop > brightest ? linearColor * (brightest / backdrop) : linearColor;
 }}
-{ball_functions}
+{light_theme}{ball_functions}
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
     vec4 terminal = texture(iChannel0, fragCoord / iResolution.xy);
     fragColor = terminal;
@@ -910,13 +979,45 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {{
         if (to.x < from.x) x = side - 1 - x;
         uint index = paletteIndex(species, frame, x, y);
         if (index == 0u) continue;
-
-        vec3 blended = keepTextReadable(toLinear(mix(shown, PAL[species * 16 + int(index)], OPACITY * onBackground)));
+{pick_color}
+        vec3 blended = keepTextReadable(toLinear(mix(shown, {color}, OPACITY * onBackground)));
         fragColor.rgb = LINEAR ? blended : toEncoded(blended);
     }}
 }}
 """
 
+
+# The parts of a shader that has a sprite with shadows. A light theme shows
+# the pictures with a shade and a shadow, and a dark theme the flat ones: a
+# shade does not show well on a dark background, and a shadow is lighter than
+# such a background. Both sets of pictures share the pixels of PIX
+SHADED_PALETTE = """
+// The colors of the same indexes in the pictures with a shade and a shadow,
+// which a light theme shows. A negative color, here or in PAL, is a pixel
+// that the pictures of that palette do not have
+const vec3 SHADED[SPECIES * 16] = vec3[SPECIES * 16](
+{shaded}
+);
+"""
+
+LIGHT_THEME = """
+// A light theme: its default text is not brighter than its background, as in
+// keepTextReadable
+bool lightTheme() {
+    return luminance(toLinear(iForegroundColor)) <= luminance(toLinear(iBackgroundColor));
+}
+"""
+
+PICK_COLOR = """        vec3 color = lightTheme() ? SHADED[species * 16 + int(index)] : PAL[species * 16 + int(index)];
+        if (color.r < 0.0) continue;
+"""
+
+NO_SHADOWS = {
+    "shaded_palette": "",
+    "light_theme": "",
+    "pick_color": "",
+    "color": "PAL[species * 16 + int(index)]",
+}
 
 BALL_CONSTANTS = """
 const int BALLS = {balls};
@@ -1226,7 +1327,8 @@ def render_shader(
     sprites = generation.walk + generation.fly
     names = list(dict.fromkeys(sprites))
     first_words = []
-    palette: list[Color] = []
+    palette: list[Color | None] = []
+    shaded: list[Color | None] = []
     words: list[int] = []
     first_word_of: dict[tuple[int, ...], int] = {}
     for name in names:
@@ -1236,12 +1338,23 @@ def render_shader(
             first_word_of[packed] = len(words)
             words.extend(packed)
         first_words.append(first_word_of[packed])
-        palette += [(0, 0, 0), *entry.palette, *[(0, 0, 0)] * (MAX_COLORS - len(entry.palette))]
+        unused = [(0, 0, 0)] * (MAX_COLORS - len(entry.palette))
+        palette += [(0, 0, 0), *entry.palette, *unused]
+        shaded += [(0, 0, 0), *(entry.shaded or entry.palette), *unused]
+    shadow_parts = NO_SHADOWS
+    if any(species[name].shaded not in (None, species[name].palette) for name in names):
+        shadow_parts = {
+            "shaded_palette": SHADED_PALETTE.format(shaded=_glsl_colors(shaded)),
+            "light_theme": LIGHT_THEME,
+            "pick_color": PICK_COLOR,
+            "color": "color",
+        }
     ball_parts = NO_BALLS
     if config.balls:
         ball_parts = _render_balls(generation, [species[name] for name in sprites[:2]], config, balls or {})
     return SHADER_TEMPLATE.format(
         **ball_parts,
+        **shadow_parts,
         theme=theme.name,
         config=theme.config or theme.name,
         species=len(names),
@@ -1270,8 +1383,12 @@ def _glsl_list(values: Iterable[int]) -> str:
     return ", ".join(str(value) for value in values)
 
 
-def _glsl_colors(colors: Iterable[Color]) -> str:
-    return ",\n".join("    vec3({:.4f}, {:.4f}, {:.4f})".format(*(part / 255 for part in color)) for color in colors)
+def _glsl_colors(colors: Iterable[Color | None]) -> str:
+    """One vec3 a line. A pixel that a palette does not have is a negative color."""
+    return ",\n".join(
+        "    vec3({:.4f}, {:.4f}, {:.4f})".format(*((-1.0,) * 3 if color is None else (part / 255 for part in color)))
+        for color in colors
+    )
 
 
 def _glsl_words(words: Sequence[int]) -> str:

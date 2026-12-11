@@ -1,6 +1,7 @@
 import base64
 import contextlib
 import dataclasses
+import hashlib
 import http.server
 import io
 import os
@@ -674,6 +675,92 @@ class BuildSpeciesTest(unittest.TestCase):
         with self.assertRaisesRegex(ShaderError, "pikachu"):
             sprite_shader.build_species("pikachu", walk, idle)
 
+    # Equivalence Class: a sprite without pictures that have shadows — no second palette
+    def test_sprite_without_shadows_has_one_palette(self):
+        walk = sprite_gif(8, {0: 1}, [RED])
+
+        self.assertIsNone(sprite_shader.build_species("pikachu", walk, walk).shaded)
+
+    # Equivalence Class: a sprite and its pictures with shadows — one index for each pair of a flat color and a color with shadows, and no flat color where only the shadow is
+    def test_shadows_pair_with_the_flat_colors(self):
+        walk = sprite_gif(8, {0: 1, 1: 1, 3: 1}, [RED])
+        idle = sprite_gif(8, {0: 1, 4: 1}, [RED])
+        shaded_walk = sprite_gif(8, {0: 1, 1: 2, 2: 3, 3: 1}, [RED, GREEN, BLUE])
+        shaded_idle = sprite_gif(8, {0: 2, 4: 1, 5: 3}, [RED, GREEN, BLUE])
+
+        species = sprite_shader.build_species("miffy", walk, idle, shaded_walk, shaded_idle)
+
+        self.assertEqual(species.palette, (RED, RED, None))
+        self.assertEqual(species.shaded, (RED, GREEN, BLUE))
+        self.assertEqual(species.walk, ((1, 2, 3, 1) + (0,) * 60,))
+        self.assertEqual(species.idle, ((2, 0, 0, 0, 1, 3) + (0,) * 58,))
+
+    # Equivalence Class: a walk strip and its strip with shadows — the frames of each direction pair with the frames of that direction
+    def test_shadows_of_a_walk_strip_pair_direction_by_direction(self):
+        walk = strip_gif(8, 2, [{(0, 0): 1, (1, 1): 1}], [RED])
+        shaded_walk = strip_gif(8, 2, [{(0, 0): 1, (1, 1): 2, (1, 9): 3}], [RED, GREEN, BLUE])
+        idle = sprite_gif(8, {7: 1}, [RED])
+
+        species = sprite_shader.build_species("miffy", walk, idle, shaded_walk, idle)
+
+        self.assertEqual(species.directions, 2)
+        self.assertEqual(species.walk, ((1,) + (0,) * 63, (0, 2) + (0,) * 7 + (3,) + (0,) * 54))
+        self.assertEqual((species.palette, species.shaded), ((RED, RED, None), (RED, GREEN, BLUE)))
+
+    # Equivalence Class: pictures with shadows for one of the two animations — the other animation pairs with itself, and the sprite has its second palette
+    def test_shadows_for_one_animation_pair_the_other_with_itself(self):
+        walk = sprite_gif(8, {0: 1}, [RED])
+        idle = sprite_gif(8, {1: 1}, [RED])
+        shaded_walk = sprite_gif(8, {0: 2}, [RED, GREEN])
+        shaded_idle = sprite_gif(8, {1: 2}, [RED, GREEN])
+
+        walks = sprite_shader.build_species("miffy", walk, idle, shaded_walk)
+        rests = sprite_shader.build_species("miffy", walk, idle, None, shaded_idle)
+
+        self.assertEqual((walks.palette, walks.shaded), ((RED, RED), (GREEN, RED)))
+        self.assertEqual((walks.walk, walks.idle), (((1,) + (0,) * 63,), ((0, 2) + (0,) * 62,)))
+        self.assertEqual((rests.palette, rests.shaded), ((RED, RED), (RED, GREEN)))
+        self.assertEqual((rests.walk, rests.idle), (((1,) + (0,) * 63,), ((0, 2) + (0,) * 62,)))
+
+    # Equivalence Class: a flat pixel where the picture with shadows has nothing — an index with no color with shadows
+    def test_flat_pixel_without_a_pixel_with_shadows_has_no_second_color(self):
+        walk = sprite_gif(8, {0: 1, 1: 1}, [RED])
+        shaded = sprite_gif(8, {0: 1}, [RED])
+
+        species = sprite_shader.build_species("miffy", walk, walk, shaded, shaded)
+
+        self.assertEqual((species.palette, species.shaded), ((RED, RED), (RED, None)))
+
+    # Equivalence Class: pictures with shadows of another side, another count of directions or another count of frames, also where the cells of all frames together are as many — ShaderError that names the sprite and the animation
+    def test_shadows_of_another_shape_are_rejected(self):
+        walk = strip_gif(8, 2, [{(0, 0): 1}, {(1, 1): 1}], [RED])
+        idle = sprite_gif(8, {7: 1}, [RED])
+        for label, shaded_walk, shaded_idle, animation in (
+            ("a larger side", walk, sprite_gif(16, {7: 1}, [RED]), "idle"),
+            ("a direction more", strip_gif(8, 3, [{(0, 0): 1}, {(1, 1): 1}], [RED]), idle, "walk"),
+            ("a frame less", strip_gif(8, 2, [{(0, 0): 1}], [RED]), idle, "walk"),
+            ("the same count of cells in other directions", strip_gif(8, 4, [{(0, 0): 1}], [RED]), idle, "walk"),
+        ):
+            with self.subTest(shadows=label):
+                with self.assertRaisesRegex(ShaderError, f"miffy: the {animation} sprite with shadows"):
+                    sprite_shader.build_species("miffy", walk, idle, shaded_walk, shaded_idle)
+
+    # Equivalence Class: 15 colors that each have a shade of their own — ShaderError that names the sprite, because 30 pairs do not fit
+    def test_more_pairs_than_colors_fit_are_rejected(self):
+        flat = [(value, 0, 0) for value in range(1, 16)]
+        walk = sprite_gif(8, {position: position % 15 + 1 for position in range(30)}, flat)
+        shaded = sprite_gif(8, {position: position % 15 + 1 + 15 * (position // 15) for position in range(30)}, flat + [(0, value, 0) for value in range(1, 16)])
+
+        with self.assertRaisesRegex(ShaderError, "miffy.*30 colors"):
+            sprite_shader.build_species("miffy", walk, walk, shaded, shaded)
+
+    # Equivalence Class: a picture with shadows that does not decode — ShaderError that names the sprite and the animation
+    def test_shadows_that_do_not_decode_name_the_sprite_and_the_animation(self):
+        walk = sprite_gif(8, {0: 1}, [RED])
+
+        with self.assertRaisesRegex(ShaderError, "miffy: walk sprite with shadows"):
+            sprite_shader.build_species("miffy", walk, walk, b"not a gif", walk)
+
     # Equivalence Class: an animation that does not decode — ShaderError that names the sprite and the animation
     def test_decode_failure_names_the_sprite_and_the_animation(self):
         walk = sprite_gif(8, {0: 1}, [RED])
@@ -1036,6 +1123,15 @@ def source_url(folder, name, kind):
 
 WALK = sprite_gif(8, {0: 1}, [RED])
 IDLE = sprite_gif(8, {1: 1}, [RED])
+SHADED_WALK = sprite_gif(8, {0: 1, 2: 2}, [RED, GREEN])
+SHADED_IDLE = sprite_gif(8, {1: 1, 3: 2}, [RED, GREEN])
+SHADED_SOURCE = dataclasses.replace(
+    POKEMON_SOURCE, shaded_urls=(f"{SOURCE}/shaded/{{name}}/default_{{kind}}_8fps.gif",)
+)
+
+
+def shaded_url(name, kind):
+    return f"{SOURCE}/shaded/{name}/default_{kind}_8fps.gif"
 
 
 class FetchSpritesTest(unittest.TestCase):
@@ -1136,6 +1232,82 @@ class FetchSpritesTest(unittest.TestCase):
 
                 self.assertFalse((self.cache / "pikachu_walk.gif").exists())
                 self.assertFalse((self.cache / "pikachu_idle.gif").exists())
+
+    # Equivalence Class: a source that also has the sprites with shadows — four GIFs, the flat ones first, all saved in the cache
+    def test_source_with_shadows_gives_four_sprites(self):
+        files = {
+            source_url("gen1", "miffy", "walk"): WALK,
+            source_url("gen1", "miffy", "idle"): IDLE,
+            shaded_url("miffy", "walk"): SHADED_WALK,
+            shaded_url("miffy", "idle"): SHADED_IDLE,
+        }
+
+        sprites = sprite_shader.fetch_sprites("miffy", self.cache, self.downloader(files), SHADED_SOURCE)
+
+        self.assertEqual(sprites, (WALK, IDLE, SHADED_WALK, SHADED_IDLE))
+        self.assertEqual(self.requested, list(files))
+        self.assertEqual((self.cache / "miffy_walk_shaded.gif").read_bytes(), SHADED_WALK)
+        self.assertEqual((self.cache / "miffy_idle_shaded.gif").read_bytes(), SHADED_IDLE)
+        self.assertEqual((self.cache / "miffy_walk.gif").read_bytes(), WALK)
+
+    # Equivalence Class: the four sprites of a source with shadows in the cache — returned without a download
+    def test_cached_sprites_with_shadows_need_no_download(self):
+        self.cache.mkdir()
+        for kind in ("walk", "idle", "walk_shaded", "idle_shaded"):
+            (self.cache / f"miffy_{kind}.gif").write_bytes(kind.encode())
+
+        sprites = sprite_shader.fetch_sprites("miffy", self.cache, self.downloader({}), SHADED_SOURCE)
+
+        self.assertEqual(sprites, (b"walk", b"idle", b"walk_shaded", b"idle_shaded"))
+        self.assertEqual(self.requested, [])
+
+    # Equivalence Class: a cache with the flat sprites only, and a source that has shadows — all four come from the source again
+    def test_cache_without_the_shadows_is_downloaded_again(self):
+        self.cache.mkdir()
+        (self.cache / "miffy_walk.gif").write_bytes(b"stale")
+        (self.cache / "miffy_idle.gif").write_bytes(b"stale")
+        files = {
+            source_url("gen1", "miffy", "walk"): WALK,
+            source_url("gen1", "miffy", "idle"): IDLE,
+            shaded_url("miffy", "walk"): SHADED_WALK,
+            shaded_url("miffy", "idle"): SHADED_IDLE,
+        }
+
+        sprites = sprite_shader.fetch_sprites("miffy", self.cache, self.downloader(files), SHADED_SOURCE)
+
+        self.assertEqual(sprites, (WALK, IDLE, SHADED_WALK, SHADED_IDLE))
+        self.assertEqual((self.cache / "miffy_walk.gif").read_bytes(), WALK)
+
+    # Equivalence Class: a source with shadows that lacks one of the two sprites with shadows — ShaderError that names the sprite and its shadows, nothing cached
+    def test_missing_sprite_with_shadows_is_rejected(self):
+        for missing in ("walk", "idle"):
+            with self.subTest(missing=missing):
+                files = {
+                    source_url("gen1", "miffy", "walk"): WALK,
+                    source_url("gen1", "miffy", "idle"): IDLE,
+                    shaded_url("miffy", "walk"): SHADED_WALK,
+                    shaded_url("miffy", "idle"): SHADED_IDLE,
+                }
+                del files[shaded_url("miffy", missing)]
+
+                with self.assertRaisesRegex(ShaderError, "miffy: .*with shadows"):
+                    sprite_shader.fetch_sprites("miffy", self.cache, self.downloader(files), SHADED_SOURCE)
+
+                self.assertFalse(self.cache.exists())
+
+    # Equivalence Class: a sprite with shadows that is not a GIF — ShaderError that names the sprite and its shadows, nothing cached
+    def test_sprite_with_shadows_that_does_not_decode_is_not_cached(self):
+        files = {
+            source_url("gen1", "miffy", "walk"): WALK,
+            source_url("gen1", "miffy", "idle"): IDLE,
+            shaded_url("miffy", "walk"): SHADED_WALK,
+            shaded_url("miffy", "idle"): b"<html>404</html>",
+        }
+
+        with self.assertRaisesRegex(ShaderError, "miffy: the downloaded idle sprite with shadows is not a usable GIF"):
+            sprite_shader.fetch_sprites("miffy", self.cache, self.downloader(files), SHADED_SOURCE)
+
+        self.assertFalse(self.cache.exists())
 
     # Equivalence Class: a download that fails on the second sprite — the error reaches the caller, nothing cached
     def test_download_failure_leaves_no_partial_cache(self):
@@ -1993,6 +2165,121 @@ class RenderShaderTest(unittest.TestCase):
         self.assertEqual(mirrors, ["if (to.x < from.x) x = side - 1 - x;"])
 
 
+# A sprite with shadows: its second pixel is in shade, and its third pixel is its shadow on the ground
+SHADOWED = sprite_shader.Species(
+    side=8,
+    walk=((1, 2, 3) + (0,) * 61,),
+    idle=((1, 2, 3) + (0,) * 61,),
+    palette=(RED, RED, None),
+    shaded=(RED, GREEN, BLUE),
+)
+SHADERS_BEFORE_SHADOWS = {
+    "linux": "1b58f90d45fae0f0111985107ac933eb9e7403cebe80dfe91cee421a033c0c4a",
+    "macos": "6d20e80bac6261e65ae0274c2bf9f61cf36d18843d449df173cfc4ecbfff76e4",
+    "balls": "b50829f9e34820341beb519dfc6696ca501eb07571a10c28fa4841e298a81d46",
+}
+
+
+def render_shadowed(walk, platform=LINUX):
+    return sprite_shader.render_shader(
+        sprite_shader.Generation("kanto", walk, ()), {**SPECIES, "shadowed": SHADOWED}, SETTINGS, platform, THEME
+    )
+
+
+def palette_colors(shader, name):
+    return [
+        None if match[0].startswith("-") else tuple(round(float(part) * 255) for part in match)
+        for match in re.findall(r"vec3\((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\)", array(shader, name))
+    ]
+
+
+class ShadowsShaderTest(unittest.TestCase):
+    # Equivalence Class: a generation with no sprite that has shadows — the shader that the generator wrote before it knew shadows, byte for byte
+    def test_generation_without_shadows_gets_the_shader_of_before(self):
+        shaders = {
+            "linux": render(("tiny", "large", "turning"), ("large",), LINUX),
+            "macos": render(("tiny", "large", "turning"), ("large",), MACOS),
+            "balls": render_balls(),
+        }
+
+        for name, shader in shaders.items():
+            with self.subTest(shader=name):
+                self.assertEqual(hashlib.sha256(shader.encode()).hexdigest(), SHADERS_BEFORE_SHADOWS[name])
+                self.assertNotIn("SHADED", shader)
+
+    # Equivalence Class: a generation whose sprites have pictures with shadows that are their flat pictures — the shader of a generation without shadows
+    def test_shadows_that_change_no_color_add_nothing(self):
+        same = dataclasses.replace(TINY, shaded=TINY.palette)
+
+        shader = sprite_shader.render_shader(
+            sprite_shader.Generation("kanto", ("tiny", "large"), ()), {**SPECIES, "tiny": same}, SETTINGS, LINUX, THEME
+        )
+
+        self.assertEqual(shader, render(("tiny", "large"), ()))
+
+    # Equivalence Class: a generation with a sprite that has shadows — a second palette of sixteen entries a species, with the colors of the pictures with shadows
+    def test_shadows_get_a_second_palette(self):
+        shader = render_shadowed(("shadowed", "tiny"))
+
+        self.assertEqual(len(palette_colors(shader, "SHADED")), 32)
+        self.assertEqual(palette_colors(shader, "SHADED")[1:4], [RED, GREEN, BLUE])
+        self.assertEqual(len(palette_colors(shader, "PAL")), 32)
+
+    # Equivalence Class: an index that the flat pictures have no pixel for — a negative color in the flat palette, and the shader draws no pixel for a negative color
+    def test_pixel_of_one_palette_only_is_negative_in_the_other(self):
+        shader = render_shadowed(("shadowed",))
+
+        self.assertEqual(palette_colors(shader, "PAL")[1:4], [RED, RED, None])
+        self.assertIn("vec3(-1.0000, -1.0000, -1.0000)", array(shader, "PAL"))
+        self.assertIn("if (color.r < 0.0) continue;", shader)
+
+    # Equivalence Class: a species without shadows next to one with them — the same colors in both palettes, so it looks the same on every theme
+    def test_species_without_shadows_has_the_same_colors_in_both_palettes(self):
+        shader = render_shadowed(("shadowed", "tiny"))
+
+        self.assertEqual(palette_colors(shader, "SHADED")[17:20], [RED, GREEN, BLUE])
+        self.assertEqual(palette_colors(shader, "SHADED")[16:], palette_colors(shader, "PAL")[16:])
+
+    # Equivalence Class: the pixels of a sprite with shadows — the words that the same pixels take without a second palette
+    def test_shadows_add_no_pixel_words(self):
+        plain = dataclasses.replace(SHADOWED, palette=(RED, RED, RED), shaded=None)
+        without = sprite_shader.render_shader(
+            sprite_shader.Generation("kanto", ("shadowed", "tiny"), ()), {**SPECIES, "shadowed": plain}, SETTINGS, LINUX, THEME
+        )
+
+        shader = render_shadowed(("shadowed", "tiny"))
+
+        self.assertEqual(array(shader, "PIX"), array(without, "PIX"))
+        self.assertEqual(integers(shader, "FIRST_WORD"), integers(without, "FIRST_WORD"))
+
+    # Equivalence Class: which palette a pixel takes — the one with shadows on a light theme, and a light theme is one whose text keepTextReadable leaves as it is
+    def test_light_theme_takes_the_palette_with_shadows(self):
+        shader = render_shadowed(("shadowed",))
+        same_test = "luminance(toLinear(iForegroundColor)) <= luminance(toLinear(iBackgroundColor))"
+
+        self.assertIn(f"bool lightTheme() {{\n    return {same_test};\n}}", shader)
+        self.assertIn("float text = luminance(toLinear(iForegroundColor));", shader)
+        self.assertIn("if (text <= luminance(toLinear(iBackgroundColor))) return linearColor;", shader)
+        self.assertIn(
+            "vec3 color = lightTheme() ? SHADED[species * 16 + int(index)] : PAL[species * 16 + int(index)];", shader
+        )
+        self.assertIn("mix(shown, color, OPACITY * onBackground)", shader)
+        self.assertNotIn("mix(shown, PAL[", shader)
+
+    # Equivalence Class: a rendered shader with shadows and the uniforms of Ghostty — it compiles as GLSL 4.30
+    @unittest.skipUnless(shutil.which("glslangValidator"), "glslangValidator is not installed")
+    def test_shader_with_shadows_compiles(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for platform in (LINUX, MACOS):
+            with self.subTest(platform=platform):
+                source = directory / "miffy3d.frag"
+                source.write_text(UNIFORMS + render_shadowed(("shadowed", "tiny", "turning"), platform))
+
+                result = subprocess.run(["glslangValidator", str(source)], capture_output=True, text=True)
+
+                self.assertEqual(result.returncode, 0, result.stdout)
+
+
 def floats(text):
     return [float(value) for value in re.findall(r"(?<![A-Za-z\d.])-?\d+\.\d+", text)]
 
@@ -2730,6 +3017,32 @@ class GithubSourceTest(unittest.TestCase):
             (f"https://api.github.com/repos/someone/sprites/contents/sprites3d/{{name}}/{{kind}}.gif?ref={SHA}",),
         )
         self.assertEqual(source.page, f"https://github.com/someone/sprites/tree/{SHA}/sprites3d")
+
+    # Equivalence Class: a repository with a second directory, of the sprites with shadows — a second URL template, for that directory at the same commit
+    def test_source_can_name_a_directory_with_shadows(self):
+        source = sprite_shader.github_source("someone/sprites", SHA, "sprites3d", "sprites3d-shaded")
+
+        self.assertEqual(
+            source.shaded_urls,
+            (f"https://api.github.com/repos/someone/sprites/contents/sprites3d-shaded/{{name}}/{{kind}}.gif?ref={SHA}",),
+        )
+        self.assertEqual(source.urls, sprite_shader.github_source("someone/sprites", SHA, "sprites3d").urls)
+        self.assertEqual(sprite_shader.github_source("someone/sprites", SHA, "sprites3d").shaded_urls, ())
+
+    # Equivalence Class: a theme without a fixed source that names a directory with shadows — the source of the config, with that directory too
+    def test_theme_directory_with_shadows_goes_into_the_source_of_the_config(self):
+        configured = sprite_shader.Config(
+            scale=1.0, opacity=1.0, speed=1.0, segment=1.0, contrast=1.0, generations=(),
+            repository="someone/sprites", commit=SHA,
+        )
+        theme = dataclasses.replace(GITHUB, directory="sprites3d", shaded_directory="sprites3d-shaded")
+
+        self.assertEqual(
+            sprite_shader.resolve_source(theme, configured),
+            sprite_shader.github_source("someone/sprites", SHA, "sprites3d", "sprites3d-shaded"),
+        )
+        self.assertIsNone(GITHUB.shaded_directory)
+        self.assertEqual(sprite_shader.resolve_source(GITHUB, configured).shaded_urls, ())
 
     # Equivalence Class: a theme without a fixed source that names a directory — the source of the config, in that directory
     def test_theme_directory_goes_into_the_source_of_the_config(self):

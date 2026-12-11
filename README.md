@@ -140,6 +140,8 @@ To use your own sprites, put them in a GitHub repository as `sprites/<name>/walk
 
 The script reads the same `ghostty/miffy.toml`, and it takes the sprites from `sprites3d/<name>/` of that repository and commit, to `~/.cache/dotfiles/miffy3d-sprites`. There, the `walk.gif` of a sprite that turns holds several square cells side by side in each frame, at most 16: one for each direction of the walk, at equal steps from a walk toward the viewer in the first cell to a walk away in the last cell. With an odd number of cells, the middle cell walks to the right. Each cell walks to the right, and the shader mirrors it for the directions to the left. All cells of all frames together are at most 64. `idle.gif` stays one square, as large as a cell. A sprite that does not turn has the two files of `sprites/` there, with one cell.
 
+On a light theme, a character with depth also has a shade on its body and its shadow on the ground. On a dark theme it is flat: a shade does not show well there, and a shadow is lighter than the background. A theme is light when its default text is not brighter than its background. The script takes the pictures with shadows from `sprites3d-shaded/<name>/` of the same repository and commit, which has the files of `sprites3d/<name>/` in the same format. A frame there without its shade and its shadow is the frame of `sprites3d/`, so the shader holds the pixels once, with one set of colors for each kind of theme.
+
 ### Zoo background
 `ghostty/apply.sh` also runs `ghostty/zoo_shader.py`, which writes shaders that draw zoo animals instead of Pokémon: a lion, a penguin, a panda, the sleigh of Santa, and others. They walk, rest, and fly in the same way, and the text stays readable in the same way. Most of them walk as a side view and turn to face you when they rest. `sprites zoo` shows them on this machine: see [Switching the background](#switching-the-background).
 
@@ -171,7 +173,7 @@ Tab completes the names. `sprites` takes a theme only when `ghostty/apply.sh` wr
 A machine that was set up before `sprites.glsl` existed has no such link: run `ghostty/apply.sh` once, or Ghostty shows no background after it reloads the config.
 
 ### Tests of the background scripts
-`python3 -m unittest discover -s ghostty -p 'test_*.py'` runs the tests: `test_sprite_shader.py` for `ghostty/sprite_shader.py`, the generator that the backgrounds share, `test_pokemon_shader.py`, `test_pokeball_shader.py`, `test_miffy_shader.py`, `test_miffy3d_shader.py`, and `test_zoo_shader.py` for the five scripts that run it, `test_sprites.py` for `sprites` and the link changes of a new shell in `zsh/.zshrc`, and `test_apply.py` for the generators that `ghostty/apply.sh` runs and the link that it makes. With `glslangValidator` on the `PATH`, two of them also compile shaders.
+`python3 -m unittest discover -s ghostty -p 'test_*.py'` runs the tests: `test_sprite_shader.py` for `ghostty/sprite_shader.py`, the generator that the backgrounds share, `test_pokemon_shader.py`, `test_pokeball_shader.py`, `test_miffy_shader.py`, `test_miffy3d_shader.py`, and `test_zoo_shader.py` for the five scripts that run it, `test_sprites.py` for `sprites` and the link changes of a new shell in `zsh/.zshrc`, and `test_apply.py` for the generators that `ghostty/apply.sh` runs and the link that it makes. With `glslangValidator` on the `PATH`, three of them also compile shaders.
 
 ## Claude Code statusline
 `./install.sh` sets it up. On a machine that is already set up, run:
