@@ -802,7 +802,7 @@ const vec3 PAL[SPECIES * 16] = vec3[SPECIES * 16](
 {palette}
 );
 
-const uint PIX[{words}] = uint[{words}](
+const uvec4 PIX[{quads}] = uvec4[{quads}](
 {pixels}
 );
 {ball_data}
@@ -824,7 +824,8 @@ vec2 waypoint(uint sprite, uint leg, vec2 range) {{
 uint paletteIndex(int species, int frame, int x, int y) {{
     int side = SIDE[species];
     int pixel = (frame * side + y) * side + x;
-    return (PIX[FIRST_WORD[species] + (pixel >> 3)] >> uint((pixel & 7) * 4)) & 15u;
+    int word = FIRST_WORD[species] + (pixel >> 3);
+    return (PIX[word >> 2][word & 3] >> uint((pixel & 7) * 4)) & 15u;
 }}
 
 vec3 toLinear(vec3 color) {{
@@ -1260,8 +1261,8 @@ def render_shader(
         walk_frames=_glsl_list(len(species[name].walk) // species[name].directions for name in names),
         idle_frames=_glsl_list(len(species[name].idle) for name in names),
         palette=_glsl_colors(palette),
-        words=len(words),
-        pixels=_glsl_words(words),
+        quads=len(words) // 4,
+        pixels=_glsl_quads(words),
     )
 
 
@@ -1276,6 +1277,11 @@ def _glsl_colors(colors: Iterable[Color]) -> str:
 def _glsl_words(words: Sequence[int]) -> str:
     rows = [", ".join(f"0x{word:08X}u" for word in words[start:start + 8]) for start in range(0, len(words), 8)]
     return ",\n".join(f"    {row}" for row in rows)
+
+
+def _glsl_quads(words: Sequence[int]) -> str:
+    quads = [words[start:start + 4] for start in range(0, len(words), 4)]
+    return ",\n".join("    uvec4({})".format(", ".join(f"0x{word:08X}u" for word in quad)) for quad in quads)
 
 
 def _glsl_box(box: Box) -> str:

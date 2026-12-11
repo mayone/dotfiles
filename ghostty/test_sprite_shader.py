@@ -4,6 +4,7 @@ import dataclasses
 import http.server
 import io
 import os
+import random
 import re
 import shutil
 import struct
@@ -1789,6 +1790,31 @@ def words(shader):
     return [int(value, 16) for value in re.findall(r"0x([0-9A-Fa-f]+)u", array(shader, "PIX"))]
 
 
+PALETTE_INDEX = """uint paletteIndex(int species, int frame, int x, int y) {
+    int side = SIDE[species];
+    int pixel = (frame * side + y) * side + x;
+    int word = FIRST_WORD[species] + (pixel >> 3);
+    return (PIX[word >> 2][word & 3] >> uint((pixel & 7) * 4)) & 15u;
+}
+"""
+
+
+def palette_index(shader):
+    sides = integers(shader, "SIDE")
+    first_words = integers(shader, "FIRST_WORD")
+    quads = [
+        [int(value, 16) for value in re.findall(r"0x([0-9A-Fa-f]+)u", quad)]
+        for quad in re.findall(r"uvec4\(([^()]*)\)", array(shader, "PIX"))
+    ]
+
+    def lookup(species, frame, x, y):
+        pixel = (frame * sides[species] + y) * sides[species] + x
+        word = first_words[species] + (pixel >> 3)
+        return quads[word >> 2][word & 3] >> (pixel & 7) * 4 & 15
+
+    return lookup
+
+
 def colors(shader):
     return [
         tuple(round(float(part) * 255) for part in match)
@@ -1879,6 +1905,34 @@ class RenderShaderTest(unittest.TestCase):
         self.assertEqual(packed[1:16], [0] * 15)
         self.assertEqual(packed[16], 0xF)
         self.assertEqual(packed[17:], [0] * 71)
+
+    # Equivalence Class: the pixels of two species, 24 and 64 words — an array of 22 elements with four words each
+    def test_four_words_share_an_element(self):
+        self.assertIn("const uvec4 PIX[22] = uvec4[22](", render(("tiny", "large"), ()))
+
+    # Equivalence Class: every pixel of two species whose words all differ — the lookup of the shader finds the palette index that the sprite has there
+    def test_lookup_finds_every_pixel(self):
+        pick = random.Random(41)
+
+        def frames(side, count):
+            return tuple(tuple(pick.choices(range(16), k=side * side)) for _ in range(count))
+
+        species = {
+            "small": sprite_shader.Species(side=8, walk=frames(8, 1), idle=frames(8, 2), palette=(RED,)),
+            "big": sprite_shader.Species(side=16, walk=frames(16, 2), idle=frames(16, 1), palette=(RED,)),
+        }
+
+        shader = sprite_shader.render_shader(
+            sprite_shader.Generation("kanto", ("small", "big"), ()), species, SETTINGS, LINUX, THEME
+        )
+
+        self.assertIn(PALETTE_INDEX, shader)
+        lookup = palette_index(shader)
+        for number, entry in enumerate(species.values()):
+            for frame, pixels in enumerate(entry.walk + entry.idle):
+                with self.subTest(species=number, frame=frame):
+                    cells = [(x, y) for y in range(entry.side) for x in range(entry.side)]
+                    self.assertEqual([lookup(number, frame, x, y) for x, y in cells], list(pixels))
 
     # Equivalence Class: palettes — sixteen entries for each species, entry 0 unused, then the colors
     def test_each_species_has_sixteen_palette_entries(self):
