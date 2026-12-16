@@ -23,6 +23,7 @@ main() {
   install_shell
   install_terminal
 
+  install_claude
   setup_claude_statusline
   setup_herdr
 
@@ -47,6 +48,10 @@ main() {
   fi
   if check_set "$GHOSTTY_APPLY_FAILED"; then
     warn "ghostty/apply.sh failed: fix the errors it printed and run it again"
+    exit 1
+  fi
+  if check_set "$CLAUDE_INSTALL_FAILED"; then
+    warn "The Claude Code installer failed: fix the errors it printed and run ./install.sh again"
     exit 1
   fi
   if check_set "$HERDR_APPLY_FAILED"; then
@@ -145,6 +150,18 @@ install_terminal() {
   info "Set up Ghostty"
   if ! "$ROOT_PATH/ghostty/apply.sh"; then
     GHOSTTY_APPLY_FAILED=1
+  fi
+}
+
+install_claude() {
+  if ! check_os "$OS_MAC" || check_exist "$HOME/.local/bin/claude"; then
+    return
+  fi
+
+  info "Install Claude Code"
+  curl -fsSL https://claude.ai/install.sh | bash
+  if ! check_exist "$HOME/.local/bin/claude"; then
+    CLAUDE_INSTALL_FAILED=1
   fi
 }
 

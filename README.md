@@ -50,7 +50,7 @@ NO_DEV=1 ./install.sh
 
 ## Tools and packages (mise)
 [mise](https://mise.jdx.dev) installs what `mise/global.toml` and `mise/dev.toml` list:
-- `[tools]`: the runtimes (Node.js, pnpm, Go, Java, Deno, Python) and the command-line tools, such as tmux, ffmpeg, and kubectl, on macOS and Linux alike. Entries with `os = ["macos"]`, such as Claude Code and colima, replace Homebrew formulae and casks that only the Mac had.
+- `[tools]`: the runtimes (Node.js, pnpm, Go, Java, Deno, Python) and the command-line tools, such as tmux, ffmpeg, and kubectl, on macOS and Linux alike. Entries with `os = ["macos"]`, such as colima, replace Homebrew formulae and casks that only the Mac had.
 - `[bootstrap.packages]`: the host packages: apt packages on Debian and Ubuntu, and on macOS the apps and the Nerd Font as Homebrew casks. mise installs the casks into `/Applications` and `~/Library/Fonts` itself, so the Homebrew program is not needed.
 
 Rust stays with rustup. On NixOS, `nix/configuration.nix` installs mise but not the tools that mise installs on Linux, so `gh`, `jq`, tmux, Python, Node.js, and the other `[tools]` entries come only from mise there.
@@ -174,6 +174,14 @@ A machine that was set up before `sprites.glsl` existed has no such link: run `g
 
 ### Tests of the background scripts
 `python3 -m unittest discover -s ghostty -p 'test_*.py'` runs the tests: `test_sprite_shader.py` for `ghostty/sprite_shader.py`, the generator that the backgrounds share, `test_pokemon_shader.py`, `test_pokeball_shader.py`, `test_miffy_shader.py`, `test_miffy3d_shader.py`, and `test_zoo_shader.py` for the five scripts that run it, `test_sprites.py` for `sprites` and the link changes of a new shell in `zsh/.zshrc`, and `test_apply.py` for the generators that `ghostty/apply.sh` runs and the link that it makes. With `glslangValidator` on the `PATH`, three of them also compile shaders.
+
+## Claude Code
+On macOS, `./install.sh` installs Claude Code with the native installer when `~/.local/bin/claude` does not exist:
+```console
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+The installer links `~/.local/bin/claude` to a version in `~/.local/share/claude/versions/`, and `zsh/.zshrc` puts `~/.local/bin` on `PATH`. Claude Code updates itself in the background, so `./update.sh` does not update it: `claude update` updates it at once. On Linux, `./install.sh` does not install it: run the same command. `./uninstall.sh` removes the two paths on macOS and keeps `~/.claude`.
 
 ## Claude Code statusline
 `./install.sh` sets it up. On a machine that is already set up, run:
