@@ -11,6 +11,12 @@ kubectx = "latest"
 kubens = "latest"
 "npm:ccusage" = "latest"
 
+# macOS only, like the Homebrew formulae (bats, shellcheck) and the global npm
+# package (vercel) that they replace
+bats = { version = "latest", os = ["macos"] }
+shellcheck = { version = "latest", os = ["macos"] }
+vercel = { version = "latest", os = ["macos"] }
+
 # Docker on macOS without Docker Desktop: `colima start` runs the engine in a
 # Lima VM. Linux gets the engine, the docker CLI, and Buildx from the system
 colima = { version = "latest", os = ["macos"] }
