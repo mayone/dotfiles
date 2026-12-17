@@ -16,7 +16,6 @@ main() {
   uninstall_shell
 
   uninstall_languages
-  uninstall_pkgmanager
 }
 
 uninstall_herdr() {
@@ -54,14 +53,6 @@ uninstall_shell() {
 
 uninstall_languages() {
   rustup self uninstall
-}
-
-uninstall_pkgmanager() {
-  if check_os $OS_MAC; then
-    if check_cmd brew; then
-      /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh)"
-    fi
-  fi
 }
 
 main "$@"
