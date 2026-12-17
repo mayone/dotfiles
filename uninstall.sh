@@ -33,10 +33,8 @@ uninstall_herdr() {
 }
 
 uninstall_claude() {
-  if check_os "$OS_MAC"; then
-    rm -f ~/.local/bin/claude
-    rm -rf ~/.local/share/claude
-  fi
+  rm -f ~/.local/bin/claude
+  rm -rf ~/.local/share/claude
 }
 
 uninstall_mise() {

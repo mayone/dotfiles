@@ -154,7 +154,7 @@ install_terminal() {
 }
 
 install_claude() {
-  if ! check_os "$OS_MAC" || check_exist "$HOME/.local/bin/claude"; then
+  if check_exist "$HOME/.local/bin/claude"; then
     return
   fi
 
