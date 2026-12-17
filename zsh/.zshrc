@@ -52,8 +52,9 @@ zinit for \
 # History file configuration
 typeset -g HISTSIZE=5000 SAVEHIST=5000 HISTFILE=~/.zsh_history
 
-# Keep PATH entries unique, e.g. in nested shells
-typeset -U path PATH
+# Keep PATH and fpath entries unique, e.g. in nested shells or when
+# ~/.zprofile already added a directory
+typeset -U path PATH fpath FPATH
 
 export GOPATH=$HOME/go
 export PATH=$PATH:$GOPATH/bin:/usr/local/bin
@@ -62,6 +63,11 @@ export PATH=$HOME/.local/bin:$PATH
 # fzf cloned by install.sh on Linux, ahead of an older system fzf
 [ -d ~/.fzf/bin ] && export PATH=$HOME/.fzf/bin:$PATH
 [ -f ~/.cargo/env ] && source ~/.cargo/env
+# zsh completions of the Homebrew casks that mise installs, such as Ghostty's.
+# Without Homebrew, no brew shellenv adds this directory
+if [[ -d /opt/homebrew/share/zsh/site-functions ]]; then
+  fpath=(/opt/homebrew/share/zsh/site-functions $fpath)
+fi
 export LANG="en_US.UTF-8"
 
 # mise: runtimes and CLI tools. Activation puts them on PATH right away, so
