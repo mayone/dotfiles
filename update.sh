@@ -29,25 +29,13 @@ main() {
 }
 
 update_pkgmanager() {
-  info "Update packages"
+  # mise installs the macOS apps too, and update_mise upgrades them
   if check_os $OS_MAC; then
-    if ! check_cmd brew; then
-      info "No brew for update"
-      return
-    fi
+    return
+  fi
 
-    # Update Homebrew
-    brew update
-    # Update packages
-    brew upgrade
-    # Remove old versions and cached downloads to reclaim disk space
-    info "Cleanup Homebrew"
-    brew cleanup
-    brew autoremove
-    # List outdated packages for manual upgrade
-    warn "Outdated packages"
-    brew outdated --greedy
-  elif check_nixos; then
+  info "Update packages"
+  if check_nixos; then
     # Update the nixos channel and rebuild
     "$ROOT_PATH/nix/apply.sh" --upgrade
   elif check_os $OS_LINUX; then
@@ -132,7 +120,7 @@ update_zinit() {
 }
 
 update_fzf() {
-  # install.sh clones fzf here on Linux; Homebrew updates it on macOS
+  # install.sh clones fzf here on Linux
   if ! check_exist "${FZF_HOME}/.git"; then
     info "No fzf repo for update"
     return
