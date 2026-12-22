@@ -37,6 +37,10 @@ tab-inherit-working-directory = false
 # starts at ~ because Ghostty resolves a relative path into this repo
 custom-shader = ?~/.config/ghostty/shaders/sprites.glsl
 
+# The sprites also move in the windows and splits without the focus. With
+# `true`, the default, they stand still there. Each pane on screen adds GPU load
+custom-shader-animation = always
+
 # The font size of each OS. ghostty/apply.sh links only the file of this OS,
 # and Ghostty skips the other: `?` makes a file optional
 config-file = ?macos.ghostty
