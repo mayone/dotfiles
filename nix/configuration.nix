@@ -100,6 +100,7 @@ in
       fcitx5.addons = with pkgs; [
         fcitx5-chewing
         fcitx5-gtk
+        (callPackage ./fcitx5-projectkey.nix { })
       ];
     };
     # And then install GNOME extension manually

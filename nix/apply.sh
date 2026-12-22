@@ -18,9 +18,12 @@ main() {
   old_version="$(nixos-version)"
 
   info "Apply configuration.nix"
-  diff -u /etc/nixos/configuration.nix "$NIX_DIR/configuration.nix" || true
+  local file
+  for file in configuration.nix fcitx5-projectkey.nix; do
+    diff -uN "/etc/nixos/$file" "$NIX_DIR/$file" || true
+  done
   backup_config
-  sudo cp "$NIX_DIR/configuration.nix" /etc/nixos/
+  sudo cp "$NIX_DIR/configuration.nix" "$NIX_DIR/fcitx5-projectkey.nix" /etc/nixos/
   sudo nixos-rebuild switch "$@"
 
   new_version="$(nixos-version)"
