@@ -55,6 +55,8 @@ adopt = true
 "brew-cask:ghostty" = { os = "macos" }
 "brew-cask:gimp" = { os = "macos" }
 "brew-cask:google-chrome" = { os = "macos" }
+# Input method, needs mise 2026.12.4 or later
+"brew-cask:koukeneko/tap/project-key" = { os = "macos" }
 "brew-cask:musescore" = { os = "macos" }
 "brew-cask:notion" = { os = "macos" }
 # Window management

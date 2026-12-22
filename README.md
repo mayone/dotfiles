@@ -10,7 +10,7 @@
 ./install.sh
 ```
 
-On NixOS, `./install.sh` runs `nix/apply.sh` where other Linux machines run `apt update`: it prints the diff from `/etc/nixos/configuration.nix` to `nix/configuration.nix`, keeps the old file as `/etc/nixos/configuration.nix.bak` when the two differ (an older `.bak` is replaced), copies the file to `/etc/nixos/`, and runs `sudo nixos-rebuild switch`. `nix/configuration.nix` is written for one machine: when a `/dev/disk/` device that it names, such as the encrypted swap, does not exist, for example on another machine or after a reinstall, `nix/apply.sh` changes nothing and exits 1. Adapt the file to the machine, then run it again. That configuration provides mise, so `./install.sh` does not install mise there, even when `nix/apply.sh` fails.
+On NixOS, `./install.sh` runs `nix/apply.sh` where other Linux machines run `apt update`: it prints the diff from `/etc/nixos/configuration.nix` to `nix/configuration.nix`, keeps the old file as `/etc/nixos/configuration.nix.bak` when the two differ (an older `.bak` is replaced), copies the file and `nix/fcitx5-projectkey.nix`, the package that it imports, to `/etc/nixos/`, and runs `sudo nixos-rebuild switch`. `nix/configuration.nix` is written for one machine: when a `/dev/disk/` device that it names, such as the encrypted swap, does not exist, for example on another machine or after a reinstall, `nix/apply.sh` changes nothing and exits 1. Adapt the file to the machine, then run it again. That configuration provides mise, so `./install.sh` does not install mise there, even when `nix/apply.sh` fails.
 
 ### Install (excluding devtools)
 ```console
@@ -29,6 +29,9 @@ NO_DEV=1 ./install.sh
   - Needs `git`, network access and a [Nerd Font](https://www.nerdfonts.com)
   - `prefix + I` installs plugins, `prefix + U` updates them
   - `prefix + C-f` opens the SessionX session switcher (needs `fzf`)
+- [Project Key](https://github.com/KoukeNeko/Project-Key) is the input method on NixOS and macOS
+  - NixOS: run `gsettings set org.gnome.shell enabled-extensions "['kimpanel@kde.org', 'project-key@koukeneko.github.io']"`, log out and in, then run `projectkey-settings --welcome` to add it to Fcitx5. The GNOME extension shows its candidate window
+  - macOS: add it in System Settings > Keyboard > Input Sources
 - `gsync` needs the [gh-poi](https://github.com/seachicken/gh-poi) extension of `gh`
   - `./install.sh` installs it when `gh` is logged in
   - Otherwise run `gh auth login`, then `gh extension install seachicken/gh-poi`
@@ -51,7 +54,7 @@ NO_DEV=1 ./install.sh
 ## Tools and packages (mise)
 [mise](https://mise.jdx.dev) installs what `mise/global.toml` and `mise/dev.toml` list:
 - `[tools]`: the runtimes (Node.js, pnpm, Go, Java, Deno, Python) and the command-line tools, such as tmux, ffmpeg, and kubectl, on macOS and Linux alike. Entries with `os = ["macos"]`, such as colima, replace Homebrew formulae and casks that only the Mac had.
-- `[bootstrap.packages]`: the host packages: apt packages on Debian and Ubuntu, and on macOS the apps and the Nerd Font as Homebrew casks. mise installs the casks into `/Applications` and `~/Library/Fonts` itself, so the Homebrew program is not needed. It links their zsh completions, such as Ghostty's, into `/opt/homebrew/share/zsh/site-functions`, which `zsh/.zshrc` adds to `fpath`.
+- `[bootstrap.packages]`: the host packages: apt packages on Debian and Ubuntu, and on macOS the apps and the Nerd Font as Homebrew casks. mise installs the casks into `/Applications`, `~/Library/Fonts`, and `~/Library/Input Methods` itself, so the Homebrew program is not needed. It links their zsh completions, such as Ghostty's, into `/opt/homebrew/share/zsh/site-functions`, which `zsh/.zshrc` adds to `fpath`. The input method, Project Key, needs mise 2026.12.4 or later: run `mise self-update` first on a Mac with an older mise.
 
 Rust stays with rustup. On NixOS, `nix/configuration.nix` installs mise but not the tools that mise installs on Linux, so `gh`, `jq`, tmux, Python, Node.js, and the other `[tools]` entries come only from mise there.
 
@@ -81,6 +84,8 @@ On NixOS this also upgrades the system through `nix/apply.sh --upgrade`. To appl
 ```console
 nix/apply.sh
 ```
+
+`./update.sh` does not update Project Key on NixOS, and the update button in its settings runs a script that does not support NixOS. To update it, change `version` and the hashes in `nix/fcitx5-projectkey.nix`: the release tag of [Project Key](https://github.com/KoukeNeko/Project-Key) names the McBopomofo commit in `MCBOPOMOFO_COMMIT`, the llama.cpp release in `LLAMA_RELEASE`, the model releases in `tools/bigram-trainer/fetch-models.sh`, and their hashes in `models.sha256` and `japanese.sha256` beside it.
 
 tmux plugins update through TPM. Catppuccin is pinned to a tag in `tmux/.tmux.conf`: to upgrade it, change the tag, remove `~/.tmux/plugins/tmux` and press `prefix + I`.
 
