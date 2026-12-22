@@ -25,17 +25,17 @@ segment = 24
 
 # One table for each group that shows up together: zsh/.zshrc points Ghostty
 # at another one for each new window, tab, and split. `walk` sprites walk.
-# `fly` sprites also hover up and down. A name can repeat. It is a directory
-# under sprites/ of the repository above, and under sprites3d/ and
+# `fly` sprites also hover up and down. A name is in a table only once. It is
+# a directory under sprites/ of the repository above, and under sprites3d/ and
 # sprites3d-shaded/ for the 3D theme
 [miffy]
 walk = ["miffy", "miffy_blue", "miffy_yellow", "miffy_green"]
 fly = ["bird"]
 
 [friends]
-walk = ["miffy", "melanie", "miffy_blue", "melanie", "bunny"]
+walk = ["miffy", "melanie", "miffy_blue", "bunny"]
 fly = ["butterfly"]
 
 [party]
-walk = ["miffy", "melanie", "miffy_blue", "miffy_yellow", "miffy_green", "melanie", "bunny"]
-fly = ["bird", "butterfly", "bird"]
+walk = ["miffy", "melanie", "miffy_blue", "miffy_yellow", "miffy_green", "bunny"]
+fly = ["bird", "butterfly"]

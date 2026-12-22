@@ -2,6 +2,7 @@ import contextlib
 import io
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 
 import miffy_shader
@@ -52,6 +53,15 @@ class MiffyThemeTest(unittest.TestCase):
         for group in config.generations:
             with self.subTest(group=group.name):
                 self.assertLessEqual(set(group.walk + group.fly), SPRITE_NAMES)
+
+    # Equivalence Class: the groups of the miffy.toml of this repository — each character at most once in the walk and fly lists of a group
+    def test_no_group_repeats_a_character(self):
+        config = sprite_shader.load_config(Path(__file__).with_name("miffy.toml"), miffy_shader.MIFFY)
+
+        for group in config.generations:
+            with self.subTest(group=group.name):
+                counts = Counter(group.walk + group.fly)
+                self.assertEqual([name for name, count in counts.items() if count > 1], [])
 
     # Equivalence Class: the entry point with a config whose sprites the download has — exit 0, a shader for the group, the miffy.glsl link, and the success line
     def test_entry_point_writes_the_miffy_shaders(self):

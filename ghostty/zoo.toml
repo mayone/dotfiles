@@ -13,15 +13,15 @@ segment = 24
 
 # One table for each area of the zoo: zsh/.zshrc points Ghostty at another
 # one for each new window, tab, and split. `walk` animals walk. `fly` animals
-# also hover up and down. A name can repeat. It is a directory under sprites/
-# of the commit that ghostty/zoo_shader.py pins:
+# also hover up and down. A name is in a table only once. It is a directory
+# under sprites/ of the commit that ghostty/zoo_shader.py pins:
 # https://github.com/mayone/zoo-sprites
 [savanna]
 walk = ["lion", "zebra", "giraffe", "elephant", "hippo"]
 fly = ["bird"]
 
 [polar]
-walk = ["penguin", "penguin", "polar_bear", "seal"]
+walk = ["penguin", "polar_bear", "seal"]
 fly = ["bird", "santa"]
 
 [forest]
@@ -33,5 +33,5 @@ walk = ["monkey", "crocodile", "capybara", "flamingo", "peacock"]
 fly = ["butterfly"]
 
 [outback]
-walk = ["kangaroo", "kangaroo"]
+walk = ["kangaroo"]
 fly = ["bird"]

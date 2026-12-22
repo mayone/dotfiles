@@ -2,6 +2,7 @@ import contextlib
 import io
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 
 import sprite_shader
@@ -62,10 +63,10 @@ class ZooThemeTest(unittest.TestCase):
             {area.name: (area.walk, area.fly) for area in config.generations},
             {
                 "savanna": (("lion", "zebra", "giraffe", "elephant", "hippo"), ("bird",)),
-                "polar": (("penguin", "penguin", "polar_bear", "seal"), ("bird", "santa")),
+                "polar": (("penguin", "polar_bear", "seal"), ("bird", "santa")),
                 "forest": (("bear", "fox", "bunny", "panda"), ("butterfly", "owl")),
                 "jungle": (("monkey", "crocodile", "capybara", "flamingo", "peacock"), ("butterfly",)),
-                "outback": (("kangaroo", "kangaroo"), ("bird",)),
+                "outback": (("kangaroo",), ("bird",)),
             },
         )
         self.assertEqual(
@@ -87,6 +88,15 @@ class ZooThemeTest(unittest.TestCase):
             with self.subTest(area=area.name):
                 self.assertFalse(set(area.walk) & FLYERS)
                 self.assertLessEqual(set(area.fly), FLYERS)
+
+    # Equivalence Class: the areas of the zoo.toml of this repository — each animal at most once in the walk and fly lists of an area
+    def test_no_area_repeats_an_animal(self):
+        config = sprite_shader.load_config(Path(__file__).with_name("zoo.toml"), zoo_shader.ZOO)
+
+        for area in config.generations:
+            with self.subTest(area=area.name):
+                counts = Counter(area.walk + area.fly)
+                self.assertEqual([name for name, count in counts.items() if count > 1], [])
 
     # Equivalence Class: the entry point with a config whose sprites the source has — exit 0, a shader for the area, the zoo.glsl link, and the success line
     def test_entry_point_writes_the_zoo_shaders(self):
