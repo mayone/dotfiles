@@ -85,7 +85,7 @@ On NixOS this also upgrades the system through `nix/apply.sh --upgrade`. To appl
 nix/apply.sh
 ```
 
-`./update.sh` does not update Project Key on NixOS, and the update button in its settings runs a script that does not support NixOS. To update it, change `version` and the hashes in `nix/fcitx5-projectkey.nix`: the release tag of [Project Key](https://github.com/KoukeNeko/Project-Key) names the McBopomofo commit in `MCBOPOMOFO_COMMIT`, the llama.cpp release in `LLAMA_RELEASE`, the model releases in `tools/bigram-trainer/fetch-models.sh`, and their hashes in `models.sha256` and `japanese.sha256` beside it.
+`./update.sh` does not update Project Key on NixOS, and the update button in its settings runs a script that does not support NixOS. To update it, change `version` and the hashes in `nix/fcitx5-projectkey.nix`: the release tag of [Project Key](https://github.com/KoukeNeko/Project-Key) names the McBopomofo commit in `MCBOPOMOFO_COMMIT`, the llama.cpp release in `LLAMA_RELEASE`, the model releases in `tools/bigram-trainer/fetch-models.sh`, and their hashes in `models.sha256` and `japanese.sha256` beside it. Nix prints the new hash when a source changes, and the build stops when a pinned commit, release, or model does not match the release tag.
 
 tmux plugins update through TPM. Catppuccin is pinned to a tag in `tmux/.tmux.conf`: to upgrade it, change the tag, remove `~/.tmux/plugins/tmux` and press `prefix + I`.
 

@@ -28,14 +28,16 @@
 let
   version = "0.21.2";
 
-  mcbopomofo = fetchFromGitHub {
+  mcbopomofo = fetchFromGitHub rec {
+    name = "mcbopomofo-${rev}";
     owner = "openvanilla";
     repo = "McBopomofo";
     rev = "154a5537b6e22cafc057d2f3b00674662d261b5c";
     sha256 = "00x2229ibckm2rm7znjl5fnmjivc2i8cg7nmip343fcx6ndwwcfd";
   };
 
-  llama = fetchFromGitHub {
+  llama = fetchFromGitHub rec {
+    name = "llama.cpp-${rev}";
     owner = "ggml-org";
     repo = "llama.cpp";
     rev = "b12283";
@@ -72,6 +74,7 @@ stdenv.mkDerivation {
   inherit version;
 
   src = fetchFromGitHub {
+    name = "project-key-${version}";
     owner = "KoukeNeko";
     repo = "Project-Key";
     rev = "v${version}";
@@ -104,6 +107,16 @@ stdenv.mkDerivation {
   ];
 
   postPatch = ''
+    requirePin() {
+      grep -qxF -- "$1" "$2" || {
+        echo "$2 of Project Key ${version} does not have the pinned $1" >&2
+        exit 1
+      }
+    }
+    requirePin ${mcbopomofo.rev} MCBOPOMOFO_COMMIT
+    requirePin ${llama.rev} LLAMA_RELEASE
+    requirePin TAG=models-${modelsDate} tools/bigram-trainer/fetch-models.sh
+
     cp -r ${mcbopomofo} mcbopomofo
     cp -r ${llama} llama.cpp
     chmod -R u+w mcbopomofo llama.cpp
@@ -115,6 +128,7 @@ stdenv.mkDerivation {
         cp ${file} tools/bigram-trainer/.cache/${name}
       '') trained
     )}
+    (cd tools/bigram-trainer/.cache && cat ../models.sha256 ../japanese.sha256 | sha256sum -c -)
     echo ${modelsDate} > tools/bigram-trainer/.cache/models-version.txt
   '';
 
