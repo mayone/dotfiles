@@ -279,6 +279,7 @@ in
     # Used to check if an app is using Xwayland or Wayland
     curl
     ttf-tw-moe
+    wl-clipboard
     xeyes
     zip
 
