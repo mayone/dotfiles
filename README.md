@@ -103,6 +103,25 @@ A file that is already at one of the paths and is a copy of the repo file become
 
 The links point into the checkout that runs the script, so run it from the main checkout: each script refuses to run from a worktree. The config follows the branch of that checkout. After you move the checkout to another directory, run `./link.sh`, `mise/apply.sh`, and `ghostty/apply.sh` again from the new directory, and on NixOS also `.vscode/apply_vscodium.sh`: until then the links are broken, and a new shell starts without the zsh config.
 
+## Vim
+`vim/.vimrc` is one file without a plugin manager. The Catppuccin Mocha theme and the `gcc` commands come with Vim. An older Vim starts without them: Catppuccin needs 9.1.2111 or later, and `habamax` replaces it before that. The background is transparent, so the sprites of Ghostty show behind the text, and the terminal needs a dark theme.
+
+| Key | What it does |
+|---|---|
+| `Space w`, `Space q` | Save, close |
+| `Space /` | Hide the search highlight until the next search |
+| `Space y`, `Space p` | Copy to the clipboard, paste from it. `Space y y` copies a line |
+| `Space h`, `j`, `k`, `l` | Move to the window on the left, below, above, or on the right |
+| `Ctrl-h`, `Ctrl-l` | Previous tab, next tab. `Ctrl-←` and `Ctrl-→` do the same |
+| `Ctrl-t c`, `Ctrl-t o`, `Ctrl-t k` | New tab, open a file in a new tab, close the tab |
+| `gcc`, `gc` | Comment a line, or a selection or motion. The same key removes the comment |
+| `F2`, `F4`, `F7`, `\p` | Turn the spell check, line numbers, invisible characters, or paste mode on and off |
+| `F3` | Highlight the cursor line, the column, both, or neither |
+| `F5` | Run the file, or the selected lines: `.py`, `.sh`, `.pl`, `.rb`, `.cvc3`, and `.cvcl` |
+| `F8`, `F9` | Change tabs to spaces, CRLF to LF |
+
+Undo works after a file was closed: Vim keeps the history in `~/.local/state/vim/undo`, except for files in temporary directories. On NixOS, Vim has no clipboard support, so `Space y` and `Space p` run `wl-copy` and `wl-paste`. `zsh/.zshrc` sets `EDITOR` to `vim`, so `git commit` and `gh` open Vim too.
+
 ## Ghostty
 `./install.sh` runs `ghostty/apply.sh`. On a machine that is already set up, run:
 ```console

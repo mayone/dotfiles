@@ -69,6 +69,10 @@ if [[ -d /opt/homebrew/share/zsh/site-functions ]]; then
   fpath=(/opt/homebrew/share/zsh/site-functions $fpath)
 fi
 export LANG="en_US.UTF-8"
+# For git, gh, kubectl, and others. NixOS sets nano
+if command -v vim >/dev/null 2>&1; then
+  export EDITOR=vim
+fi
 
 # mise: runtimes and CLI tools. Activation puts them on PATH right away, so
 # the command checks below find them
