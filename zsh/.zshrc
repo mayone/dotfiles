@@ -350,3 +350,6 @@ zinit light romkatv/powerlevel10k
 if [[ $POWERLEVEL9K_INSTANT_PROMPT == verbose ]]; then
   typeset -g POWERLEVEL9K_INSTANT_PROMPT=quiet
 fi
+
+# herdr
+[[ $TERM_PROGRAM != herdr ]] || export CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1
