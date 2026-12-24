@@ -121,7 +121,7 @@ if !has('clipboard') && has('clipboard_provider')
   endfunction
 
   function! s:Paste(register) abort
-    silent let l:text = system('wl-paste --no-newline')
+    silent let l:text = system('wl-paste --no-newline --type text')
     if v:shell_error
       return ['v', []]
     endif
@@ -145,11 +145,20 @@ nnoremap <leader>w :write<CR>
 nnoremap <leader>q :quit<CR>
 nnoremap <silent> <leader>/ :nohlsearch<CR>
 
-" Copy to the clipboard and paste from it
-nnoremap <leader>y "+y
-xnoremap <leader>y "+y
-nnoremap <leader>p "+p
-xnoremap <leader>p "+p
+" Copy to the clipboard and paste from it. Where Vim has no clipboard, `"+`
+" would fail and the keys after it would change the file, so use the default
+" register
+if has('clipboard') || exists('*s:Copy')
+  nnoremap <leader>y "+y
+  xnoremap <leader>y "+y
+  nnoremap <leader>p "+p
+  xnoremap <leader>p "+p
+else
+  nnoremap <leader>y y
+  xnoremap <leader>y y
+  nnoremap <leader>p p
+  xnoremap <leader>p p
+endif
 
 " Move between windows, with the keys that move between tmux panes
 nnoremap <leader>h <C-W>h
