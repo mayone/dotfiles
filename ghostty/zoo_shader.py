@@ -4,7 +4,7 @@ from collections.abc import Callable, Sequence
 
 import sprite_shader
 
-COMMIT = "c7598129a48a2188cec8f97e75c6bd62f66ce778"
+COMMIT = "0a9c1a077c54653e361f1aeedc93386f331ba6be"
 REPOSITORY = "mayone/zoo-sprites"
 ZOO = sprite_shader.Theme(
     name="zoo",

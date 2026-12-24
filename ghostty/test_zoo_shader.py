@@ -10,7 +10,7 @@ import zoo_shader
 from test_sprite_shader import RED, sprite_gif
 
 SPRITES = f"https://raw.githubusercontent.com/mayone/zoo-sprites/{zoo_shader.COMMIT}/sprites"
-ANIMALS_COMMIT = "c7598129a48a2188cec8f97e75c6bd62f66ce778"
+ANIMALS_COMMIT = "0a9c1a077c54653e361f1aeedc93386f331ba6be"
 ANIMALS = {
     "lion", "zebra", "giraffe", "elephant", "hippo", "penguin", "polar_bear", "seal",
     "bear", "panda", "fox", "bunny", "monkey", "crocodile", "capybara", "flamingo", "peacock",
