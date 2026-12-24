@@ -103,6 +103,20 @@ autocmd vimrc BufReadPost *
 " In a .tsv file, tabs separate the columns
 autocmd vimrc BufRead,BufNewFile *.tsv setlocal noexpandtab softtabstop=0
 
+" Vim has no indentation rules for Nix and TOML. A line after an open bracket
+" gets one more level, and a line that starts with a closing bracket one less.
+" With the default indentkeys, a `#` before a line would also move that line
+if has('eval')
+  function! s:BracketIndent() abort
+    let l:above = prevnonblank(v:lnum - 1)
+    return indent(l:above)
+          \ + (getline(l:above) =~# '[[({]\s*\(#.*\)\?$' ? shiftwidth() : 0)
+          \ - (getline(v:lnum) =~# '^\s*[])}]' ? shiftwidth() : 0)
+  endfunction
+  autocmd vimrc FileType nix,toml
+        \ setlocal indentexpr=s:BracketIndent() indentkeys=0},0),0],!^F,o,O
+endif
+
 " Enter and o in a comment start a line without a comment sign
 autocmd vimrc FileType * setlocal formatoptions-=r formatoptions-=o
 
