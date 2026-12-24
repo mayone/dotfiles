@@ -91,7 +91,17 @@ let &t_EI = "\<Esc>[0 q"
 set expandtab shiftwidth=2 softtabstop=-1
 set tabstop=4
 set autoindent
+set copyindent                            " a new line copies tabs as tabs
 autocmd vimrc FileType python setlocal textwidth=79
+
+" A file keeps its tabs when more of its lines start with a tab than with spaces
+autocmd vimrc BufReadPost *
+      \ if searchcount({'pattern': '^\t', 'maxcount': 0}).total
+      \     > searchcount({'pattern': '^  ', 'maxcount': 0}).total |
+      \   setlocal noexpandtab shiftwidth=0 softtabstop=0 |
+      \ endif
+" In a .tsv file, tabs separate the columns
+autocmd vimrc BufRead,BufNewFile *.tsv setlocal noexpandtab softtabstop=0
 
 " Enter and o in a comment start a line without a comment sign
 autocmd vimrc FileType * setlocal formatoptions-=r formatoptions-=o
