@@ -768,17 +768,14 @@ class BuildSpeciesTest(unittest.TestCase):
             sprite_shader.build_species("eevee", walk, b"not a gif")
 
 
-class PackFramesTest(unittest.TestCase):
+class PackPixelsTest(unittest.TestCase):
     # Equivalence Class: eight pixels — one word with the first pixel in the lowest four bits
     def test_eight_pixels_fill_one_word_from_the_low_bits(self):
-        self.assertEqual(sprite_shader.pack_frames([(1, 2, 3, 4, 5, 6, 7, 8)]), [0x87654321])
+        self.assertEqual(sprite_shader.pack_pixels((1, 2, 3, 4, 5, 6, 7, 8)), [0x87654321])
 
-    # Equivalence Class: several frames — words in frame order, then pixel order
-    def test_frames_follow_each_other(self):
-        first = (1,) + (0,) * 15
-        second = (0,) * 8 + (15,) + (0,) * 7
-
-        self.assertEqual(sprite_shader.pack_frames([first, second]), [0x1, 0x0, 0x0, 0xF])
+    # Boundary Value: one pixel more than fills a word — a second word with that pixel in its lowest four bits
+    def test_ninth_pixel_starts_another_word(self):
+        self.assertEqual(sprite_shader.pack_pixels((1, 2, 3, 4, 5, 6, 7, 8, 15)), [0x87654321, 0xF])
 
 
 class LoadConfigTest(unittest.TestCase):
@@ -1957,33 +1954,61 @@ def integers(shader, name):
     return [int(value) for value in re.findall(r"(?<![A-Za-z\d])-?\d+", array(shader, name))]
 
 
-def words(shader):
-    return [int(value, 16) for value in re.findall(r"0x([0-9A-Fa-f]+)u", array(shader, "PIX"))]
+def quads(shader):
+    return [
+        [int(value, 16) for value in re.findall(r"0x([0-9A-Fa-f]+)u", quad)]
+        for quad in re.findall(r"uvec4\(([^()]*)\)", array(shader, "PIX"))
+    ]
+
+
+def boxes(shader):
+    return [
+        tuple(int(value) for value in match)
+        for match in re.findall(r"ivec4\((-?\d+), (-?\d+), (-?\d+), (-?\d+)\)", array(shader, "FRAME_BOX"))
+    ]
 
 
 PALETTE_INDEX = """uint paletteIndex(int species, int frame, int x, int y) {
-    int side = SIDE[species];
-    int pixel = (frame * side + y) * side + x;
-    int word = FIRST_WORD[species] + (pixel >> 3);
+    int stored = FIRST_FRAME[species] + frame;
+    ivec4 box = FRAME_BOX[stored];
+    if (x < box.x || x > box.y || y < box.z || y > box.w) return 0u;
+    int pixel = FIRST_PIXEL[stored] + (y - box.z) * (box.y - box.x + 1) + x - box.x;
+    int word = pixel >> 3;
     return (PIX[word >> 2][word & 3] >> uint((pixel & 7) * 4)) & 15u;
 }
 """
 
 
 def palette_index(shader):
-    sides = integers(shader, "SIDE")
-    first_words = integers(shader, "FIRST_WORD")
-    quads = [
-        [int(value, 16) for value in re.findall(r"0x([0-9A-Fa-f]+)u", quad)]
-        for quad in re.findall(r"uvec4\(([^()]*)\)", array(shader, "PIX"))
-    ]
+    first_frames = integers(shader, "FIRST_FRAME")
+    frame_boxes = boxes(shader)
+    first_pixels = integers(shader, "FIRST_PIXEL")
+    pixels = quads(shader)
 
     def lookup(species, frame, x, y):
-        pixel = (frame * sides[species] + y) * sides[species] + x
-        word = first_words[species] + (pixel >> 3)
-        return quads[word >> 2][word & 3] >> (pixel & 7) * 4 & 15
+        stored = first_frames[species] + frame
+        left, right, top, bottom = frame_boxes[stored]
+        if x < left or x > right or y < top or y > bottom:
+            return 0
+        pixel = first_pixels[stored] + (y - top) * (right - left + 1) + x - left
+        word = pixel >> 3
+        return pixels[word >> 2][word & 3] >> (pixel & 7) * 4 & 15
 
     return lookup
+
+
+def drawing(side, left, top, rows):
+    frame = [0] * (side * side)
+    for y, row in enumerate(rows):
+        for x, index in enumerate(row):
+            frame[(top + y) * side + left + x] = index
+    return tuple(frame)
+
+
+def render_species(**species):
+    return sprite_shader.render_shader(
+        sprite_shader.Generation("kanto", tuple(species), ()), species, SETTINGS, LINUX, THEME
+    )
 
 
 def colors(shader):
@@ -2020,7 +2045,8 @@ class RenderShaderTest(unittest.TestCase):
         self.assertEqual(constant(shader, "SPRITES"), "4")
         self.assertEqual(constant(shader, "SPECIES"), "2")
         self.assertEqual(integers(shader, "SPECIES_OF"), [0, 1, 0, 1])
-        self.assertEqual(len(words(shader)), 24 + 64)
+        self.assertEqual(array(shader, "PIX"), array(render(("tiny", "large"), ()), "PIX"))
+        self.assertEqual(constant(shader, "FRAMES"), "5")
 
     # Equivalence Class: walk and fly lists — the walkers come first and WALKERS counts them
     def test_walkers_come_before_flyers(self):
@@ -2028,12 +2054,12 @@ class RenderShaderTest(unittest.TestCase):
         self.assertEqual(constant(render((), ("tiny",)), "WALKERS"), "0")
         self.assertEqual(constant(render(("tiny",), ()), "WALKERS"), "1")
 
-    # Equivalence Class: sprites of different sizes — each has its side and the position of its first word
-    def test_each_species_has_its_side_and_word_offset(self):
+    # Equivalence Class: sprites of different sizes, the first with three frames — each has its side and the position of its first frame
+    def test_each_species_has_its_side_and_first_frame(self):
         shader = render(("tiny", "large"), ())
 
         self.assertEqual(integers(shader, "SIDE"), [8, 16])
-        self.assertEqual(integers(shader, "FIRST_WORD"), [0, 24])
+        self.assertEqual(integers(shader, "FIRST_FRAME"), [0, 3])
 
     # Equivalence Class: walk and idle frames — each species has the count of its walk frames and of its idle frames
     def test_each_species_has_its_frame_ranges(self):
@@ -2052,10 +2078,11 @@ class RenderShaderTest(unittest.TestCase):
 
     # Equivalence Class: the pixels of a species that turns — the walk frames of each direction in turn, then the idle frames
     def test_walks_of_all_directions_come_before_the_idle_frames(self):
-        packed = words(render(("turning",), ()))
+        shader = render(("turning",), ())
+        lookup = palette_index(shader)
 
-        self.assertEqual(len(packed), 7 * 8)
-        self.assertEqual([packed[frame * 8] for frame in range(7)], [1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual(constant(shader, "FRAMES"), "7")
+        self.assertEqual([lookup(0, frame, 0, 0) for frame in range(7)], [1, 2, 3, 4, 5, 6, 7])
 
     # Equivalence Class: how a sprite turns — only a species with more than one direction, in 0.4 seconds, toward where it walks down the screen on either platform, and toward the viewer when it does not move
     def test_only_a_species_with_directions_turns_toward_its_walk(self):
@@ -2068,34 +2095,76 @@ class RenderShaderTest(unittest.TestCase):
         self.assertIn("float heading = way == vec2(0.0) ? 0.0 : atan(abs(way.x), down);", lines)
         self.assertEqual(shader.count("const float PI = "), 1)
 
-    # Equivalence Class: pixels — packed words of each frame, walk before idle, species in list order
+    # Equivalence Class: pixels — those of each frame, walk before idle, one after the other from the low bits, and zeros that fill the last element
     def test_pixels_are_packed_in_frame_order(self):
-        packed = words(render(("tiny", "large"), ()))
+        self.assertEqual(quads(render(("tiny", "large"), ())), [[0x87654321, 0xF, 0, 0]])
 
-        self.assertEqual(packed[0], 0x87654321)
-        self.assertEqual(packed[1:16], [0] * 15)
-        self.assertEqual(packed[16], 0xF)
-        self.assertEqual(packed[17:], [0] * 71)
-
-    # Equivalence Class: the pixels of two species, 24 and 64 words — an array of 22 elements with four words each
+    # Equivalence Class: two full frames of 64 pixels, sixteen words — an array of four elements with four words each
     def test_four_words_share_an_element(self):
-        self.assertIn("const uvec4 PIX[22] = uvec4[22](", render(("tiny", "large"), ()))
+        full = sprite_shader.Species(side=8, walk=((1,) * 64,), idle=((2,) * 64,), palette=(RED, GREEN))
 
-    # Equivalence Class: every pixel of two species whose words all differ — the lookup of the shader finds the palette index that the sprite has there
+        shader = render_species(full=full)
+
+        self.assertIn("const uvec4 PIX[4] = uvec4[4](", shader)
+        self.assertEqual(quads(shader), [[0x11111111] * 4] * 2 + [[0x22222222] * 4] * 2)
+
+    # Equivalence Class: a frame with empty columns and rows around its sprite, and an empty pixel in it — the box from its first to its last column and row, and only the pixels in there
+    def test_frame_is_stored_without_its_empty_border(self):
+        frame = drawing(8, 2, 5, [(1, 2, 3), (4, 0, 6)])
+
+        shader = render_species(small=sprite_shader.Species(side=8, walk=(frame,), idle=(frame,), palette=(RED,)))
+
+        self.assertEqual(boxes(shader), [(2, 4, 5, 6), (2, 4, 5, 6)])
+        self.assertEqual(quads(shader), [[0x604321, 0, 0, 0]])
+
+    # Equivalence Class: the same two pictures in other places, in the frames of one sprite and of a larger one — the pixels of each picture once, and a box for each place
+    def test_picture_in_several_places_is_stored_once(self):
+        picture, dot = [(1, 2), (3, 4)], [(5,)]
+        small_walk = (drawing(8, 0, 6, picture), drawing(8, 0, 5, picture))
+        big_walk = (drawing(16, 9, 1, picture), drawing(16, 0, 0, picture))
+
+        shader = render_species(
+            small=sprite_shader.Species(side=8, walk=small_walk, idle=(drawing(8, 6, 0, dot),), palette=(RED,)),
+            big=sprite_shader.Species(side=16, walk=big_walk, idle=(drawing(16, 3, 15, dot),), palette=(RED,)),
+        )
+
+        self.assertEqual(integers(shader, "FIRST_FRAME"), [0, 3])
+        self.assertEqual(boxes(shader)[:3], [(0, 1, 6, 7), (0, 1, 5, 6), (6, 6, 0, 0)])
+        self.assertEqual(boxes(shader)[3:], [(9, 10, 1, 2), (0, 1, 0, 1), (3, 3, 15, 15)])
+        self.assertEqual(integers(shader, "FIRST_PIXEL"), [0, 0, 4, 0, 0, 4])
+        self.assertEqual(quads(shader), [[0x54321, 0, 0, 0]])
+
+    # Boundary Value: a sprite without a pixel in any frame — nothing anywhere, and an array of one element, because GLSL has no empty array
+    def test_sprite_without_pixels_is_empty_everywhere(self):
+        shader = render(("large",), ())
+        lookup = palette_index(shader)
+
+        self.assertEqual({lookup(0, frame, x, y) for frame in range(2) for y in range(16) for x in range(16)}, {0})
+        self.assertIn("const uvec4 PIX[1] = uvec4[1](", shader)
+        self.assertEqual(quads(shader), [[0, 0, 0, 0]])
+
+    # Equivalence Class: every place of two species whose frames are full, have empty borders of each width, repeat, or are empty — the lookup of the shader finds the palette index that the sprite has there
     def test_lookup_finds_every_pixel(self):
         pick = random.Random(41)
 
-        def frames(side, count):
-            return tuple(tuple(pick.choices(range(16), k=side * side)) for _ in range(count))
+        def full(side):
+            return tuple(pick.choices(range(16), k=side * side))
+
+        def bordered(side):
+            left, top = pick.randrange(side), pick.randrange(side)
+            width, height = pick.randint(1, side - left), pick.randint(1, side - top)
+            return drawing(side, left, top, [pick.choices(range(16), k=width) for _ in range(height)])
+
+        def frames(side):
+            drawn = [full(side), *(bordered(side) for _ in range(20)), (0,) * side * side]
+            return tuple(drawn + drawn[:3])
 
         species = {
-            "small": sprite_shader.Species(side=8, walk=frames(8, 1), idle=frames(8, 2), palette=(RED,)),
-            "big": sprite_shader.Species(side=16, walk=frames(16, 2), idle=frames(16, 1), palette=(RED,)),
+            "small": sprite_shader.Species(side=8, walk=frames(8), idle=frames(8), palette=(RED,)),
+            "big": sprite_shader.Species(side=16, walk=frames(16), idle=frames(16), palette=(RED,)),
         }
 
-        shader = sprite_shader.render_shader(
-            sprite_shader.Generation("kanto", ("small", "big"), ()), species, SETTINGS, LINUX, THEME
-        )
+        shader = render_species(**species)
 
         self.assertIn(PALETTE_INDEX, shader)
         lookup = palette_index(shader)
@@ -2113,8 +2182,8 @@ class RenderShaderTest(unittest.TestCase):
         self.assertEqual(palette[1:4], [RED, GREEN, BLUE])
         self.assertEqual(palette[17], WHITE)
 
-    # Equivalence Class: two species with the same pixels and other palettes — one set of words, and a palette for each
-    def test_species_with_the_same_pixels_share_their_words(self):
+    # Equivalence Class: two species with the same frames and other palettes — one set of frames, and a palette for each
+    def test_species_with_the_same_frames_share_them(self):
         recolored = sprite_shader.Species(side=8, walk=TINY.walk, idle=TINY.idle, palette=(WHITE, RED, BLUE))
 
         shader = sprite_shader.render_shader(
@@ -2125,8 +2194,8 @@ class RenderShaderTest(unittest.TestCase):
             THEME,
         )
 
-        self.assertEqual(integers(shader, "FIRST_WORD"), [0, 0, 24])
-        self.assertEqual(len(words(shader)), 24 + 64)
+        self.assertEqual(integers(shader, "FIRST_FRAME"), [0, 0, 3])
+        self.assertEqual(constant(shader, "FRAMES"), "5")
         self.assertEqual(colors(shader)[1:4], [RED, GREEN, BLUE])
         self.assertEqual(colors(shader)[17:20], [WHITE, RED, BLUE])
 
@@ -2235,8 +2304,8 @@ class ShadowsShaderTest(unittest.TestCase):
         self.assertEqual(palette_colors(shader, "SHADED")[17:20], [RED, GREEN, BLUE])
         self.assertEqual(palette_colors(shader, "SHADED")[16:], palette_colors(shader, "PAL")[16:])
 
-    # Equivalence Class: the pixels of a sprite with shadows — the words that the same pixels take without a second palette
-    def test_shadows_add_no_pixel_words(self):
+    # Equivalence Class: the frames of a sprite with shadows — the frames and the pixels that the same sprite has without a second palette
+    def test_shadows_add_no_pixels(self):
         plain = dataclasses.replace(SHADOWED, palette=(RED, RED, RED), shaded=None)
         without = sprite_shader.render_shader(
             sprite_shader.Generation("kanto", ("shadowed", "tiny"), ()), {**SPECIES, "shadowed": plain}, SETTINGS, LINUX, THEME
@@ -2244,8 +2313,9 @@ class ShadowsShaderTest(unittest.TestCase):
 
         shader = render_shadowed(("shadowed", "tiny"))
 
-        self.assertEqual(array(shader, "PIX"), array(without, "PIX"))
-        self.assertEqual(integers(shader, "FIRST_WORD"), integers(without, "FIRST_WORD"))
+        for name in ("FIRST_FRAME", "FRAME_BOX", "FIRST_PIXEL", "PIX"):
+            with self.subTest(array=name):
+                self.assertEqual(array(shader, name), array(without, name))
 
     # Equivalence Class: which palette a pixel takes — the one with shadows on a light theme, and a light theme is one whose text keepTextReadable leaves as it is
     def test_light_theme_takes_the_palette_with_shadows(self):
@@ -2873,7 +2943,6 @@ class MainTest(unittest.TestCase):
         johto = (self.out / "pokemon-johto.glsl").read_text()
         self.assertEqual((constant(kanto, "SPRITES"), constant(kanto, "WALKERS")), ("2", "1"))
         self.assertEqual(integers(kanto, "SIDE"), [8, 16])
-        self.assertEqual(integers(kanto, "FIRST_WORD"), [0, 16])
         self.assertEqual((constant(johto, "SPRITES"), constant(johto, "SPECIES")), ("2", "1"))
         self.assertEqual((self.out / "pokemon.glsl").read_text(), kanto)
 
