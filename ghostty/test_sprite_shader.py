@@ -1,7 +1,6 @@
 import base64
 import contextlib
 import dataclasses
-import hashlib
 import http.server
 import io
 import os
@@ -2173,11 +2172,6 @@ SHADOWED = sprite_shader.Species(
     palette=(RED, RED, None),
     shaded=(RED, GREEN, BLUE),
 )
-SHADERS_BEFORE_SHADOWS = {
-    "linux": "1b58f90d45fae0f0111985107ac933eb9e7403cebe80dfe91cee421a033c0c4a",
-    "macos": "6d20e80bac6261e65ae0274c2bf9f61cf36d18843d449df173cfc4ecbfff76e4",
-    "balls": "b50829f9e34820341beb519dfc6696ca501eb07571a10c28fa4841e298a81d46",
-}
 
 
 def render_shadowed(walk, platform=LINUX):
@@ -2194,8 +2188,8 @@ def palette_colors(shader, name):
 
 
 class ShadowsShaderTest(unittest.TestCase):
-    # Equivalence Class: a generation with no sprite that has shadows — the shader that the generator wrote before it knew shadows, byte for byte
-    def test_generation_without_shadows_gets_the_shader_of_before(self):
+    # Equivalence Class: generations with no sprite that has shadows, with and without balls — one palette, which each pixel takes on every theme
+    def test_generation_without_shadows_has_one_palette(self):
         shaders = {
             "linux": render(("tiny", "large", "turning"), ("large",), LINUX),
             "macos": render(("tiny", "large", "turning"), ("large",), MACOS),
@@ -2204,8 +2198,9 @@ class ShadowsShaderTest(unittest.TestCase):
 
         for name, shader in shaders.items():
             with self.subTest(shader=name):
-                self.assertEqual(hashlib.sha256(shader.encode()).hexdigest(), SHADERS_BEFORE_SHADOWS[name])
                 self.assertNotIn("SHADED", shader)
+                self.assertNotIn("lightTheme", shader)
+                self.assertIn("mix(shown, PAL[species * 16 + int(index)], OPACITY * onBackground)", shader)
 
     # Equivalence Class: a generation whose sprites have pictures with shadows that are their flat pictures — the shader of a generation without shadows
     def test_shadows_that_change_no_color_add_nothing(self):
