@@ -120,7 +120,7 @@ The links point into the checkout that runs `ghostty/apply.sh`, so run it from t
 
 The script reads `ghostty/pokemon.toml`, downloads the sprites of its Pokémon from a pinned commit of [jakobhoeg/vscode-pokemon](https://github.com/jakobhoeg/vscode-pokemon) to `~/.cache/dotfiles/pokemon-sprites`, and writes one shader for each generation table to `~/.config/ghostty/shaders/pokemon-<table>.glsl`. `pokemon.glsl` in that directory is a link to one of them. The sprites belong to Nintendo, Creatures, and GAME FREAK: they and the shaders that contain them stay out of this repo. The script needs Python 3.11 or later, and the network for a Pokémon that is not in the cache. When it fails, `ghostty/apply.sh` prints a warning and Ghostty stays as it was. The shaders need Ghostty 1.3 or later: an older Ghostty does not compile them and shows no Pokémon.
 
-Each shell that Ghostty starts points the link at another generation (`_zshrc_ghostty_shaders` in `zsh/.zshrc`), so the next window, tab, or split shows other Pokémon. The same function points the Poké Ball link and the two Miffy links at another group, and the zoo link at another area. A shell in tmux or herdr does not change the links. On Linux, a pane also reloads the shader when a split opens or closes next to it.
+Each shell that Ghostty starts points the link at another generation (`_zshrc_ghostty_shaders` in `zsh/.zshrc`), so the next window, tab, or split shows other Pokémon. The same function points the Poké Ball link and the two Miffy links at another group, and the two zoo links at another area. A shell in tmux or herdr does not change the links. On Linux, a pane also reloads the shader when a split opens or closes next to it.
 
 To change the Pokémon, their size, opacity, speed, or the contrast of the text, edit `ghostty/pokemon.toml`, run `ghostty/apply.sh`, and reload the Ghostty config or open a new window. Run `ghostty/apply.sh` also after a change of `alpha-blending` in the Ghostty config, because the script writes the shaders for the color space that is set when it runs. To turn the background off on one machine, run `sprites none` (see [Switching the background](#switching-the-background)). To turn it off on every machine, remove the `custom-shader` line from `ghostty/config.ghostty` and reload the config. In a window that stays open for several days the Pokémon move in visible steps, because Ghostty gives the shader the time as a 32-bit float: a new window moves smoothly again.
 
@@ -160,13 +160,19 @@ To show newer sprites, put the full SHA of a newer commit of the sprite reposito
 
 `ghostty/test_zoo_shader.py` pins the areas, the commit, and the names of its sprites: update it with either change.
 
+#### The zoo in 3D
+`ghostty/apply.sh` also runs `ghostty/zoo3d_shader.py`, which writes the same areas again as `~/.config/ghostty/shaders/zoo3d-<table>.glsl`, with the link `zoo3d.glsl`. `sprites zoo3d` shows them, and `sprites zoo` goes back to the flat ones. In 3D, an animal turns toward where it walks, and back toward you after it arrives, as [Miffy in 3D](#miffy-in-3d) does. The bunny, the bird, and the butterfly have one view, so they do not turn.
+
+The script reads the same `ghostty/zoo.toml`, and it takes the sprites from `sprites3d/<name>/` and `sprites3d-shaded/<name>/` of the commit that `ghostty/zoo_shader.py` pins, to `~/.cache/dotfiles/zoo3d-sprites`. On a light theme, each animal also has a shade on its body, and an animal that does not fly has its shadow on the ground. A dark theme shows neither.
+
 ### Switching the background
-`config.ghostty` loads `~/.config/ghostty/shaders/sprites.glsl`, a link to `pokemon.glsl`, `pokeball.glsl`, `miffy.glsl`, `miffy3d.glsl`, or `zoo.glsl` next to it. The first run of `ghostty/apply.sh` points it at `pokemon.glsl`, and later runs of `ghostty/apply.sh` and `./install.sh` keep it. `sprites` in `zsh/.zshrc` changes it on this machine:
+`config.ghostty` loads `~/.config/ghostty/shaders/sprites.glsl`, a link to `pokemon.glsl`, `pokeball.glsl`, `miffy.glsl`, `miffy3d.glsl`, `zoo.glsl`, or `zoo3d.glsl` next to it. The first run of `ghostty/apply.sh` points it at `pokemon.glsl`, and later runs of `ghostty/apply.sh` and `./install.sh` keep it. `sprites` in `zsh/.zshrc` changes it on this machine:
 
 ```
 sprites miffy     # Miffy and her friends
 sprites miffy3d   # Miffy and her friends in 3D
 sprites zoo       # zoo animals
+sprites zoo3d     # zoo animals in 3D
 sprites pokemon   # Pokémon
 sprites pokeball  # three Pokémon and three Poké Balls
 sprites none      # no background
@@ -178,7 +184,7 @@ Tab completes the names. `sprites` takes a theme only when `ghostty/apply.sh` wr
 A machine that was set up before `sprites.glsl` existed has no such link: run `ghostty/apply.sh` once, or Ghostty shows no background after it reloads the config.
 
 ### Tests of the background scripts
-`python3 -m unittest discover -s ghostty -p 'test_*.py'` runs the tests: `test_sprite_shader.py` for `ghostty/sprite_shader.py`, the generator that the backgrounds share, `test_pokemon_shader.py`, `test_pokeball_shader.py`, `test_miffy_shader.py`, `test_miffy3d_shader.py`, and `test_zoo_shader.py` for the five scripts that run it, `test_sprites.py` for `sprites` and the link changes of a new shell in `zsh/.zshrc`, and `test_apply.py` for the generators that `ghostty/apply.sh` runs and the link that it makes. With `glslangValidator` on the `PATH`, three of them also compile shaders.
+`python3 -m unittest discover -s ghostty -p 'test_*.py'` runs the tests: `test_sprite_shader.py` for `ghostty/sprite_shader.py`, the generator that the backgrounds share, `test_pokemon_shader.py`, `test_pokeball_shader.py`, `test_miffy_shader.py`, `test_miffy3d_shader.py`, `test_zoo_shader.py`, and `test_zoo3d_shader.py` for the six scripts that run it, `test_sprites.py` for `sprites` and the link changes of a new shell in `zsh/.zshrc`, and `test_apply.py` for the generators that `ghostty/apply.sh` runs and the link that it makes. With `glslangValidator` on the `PATH`, three of them also compile shaders.
 
 ## Claude Code
 `./install.sh` installs Claude Code with the native installer when `~/.local/bin/claude` does not exist:
