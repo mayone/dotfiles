@@ -211,13 +211,14 @@ autocmd vimrc BufRead,BufNewFile *.sh call s:MapRun('sh')
 
 " -- binary files --------------------------------------------------------------
 
-" Show *.bin files as hex and write them back as binary
+" Show *.bin files as hex and write them back as binary. Undo can go back to the
+" bytes themselves, so `xxd -r` runs only when the buffer holds hex text
 augroup Binary
   au!
-  au BufReadPre  *.bin let &bin=1
+  au BufReadPre  *.bin setlocal binary noundofile
   au BufReadPost *.bin if &bin | %!xxd
   au BufReadPost *.bin set ft=xxd | endif
-  au BufWritePre *.bin if &bin | %!xxd -r
+  au BufWritePre *.bin if &bin && search('^\x\{8}: ', 'cnw') | %!xxd -r
   au BufWritePre *.bin endif
   au BufWritePost *.bin if &bin | %!xxd
   au BufWritePost *.bin set nomod | endif
