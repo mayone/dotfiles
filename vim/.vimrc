@@ -29,13 +29,20 @@ set ttimeoutlen=50                        " Esc leaves insert mode at once
 set fileencodings=ucs-bom,utf-8,cp950,gb18030,euc-jp,latin1
 set fileformats=unix,dos
 
-" Undo also works after a file was closed. Temporary files are left out, because
-" programs such as `kubectl edit` write secrets there and then delete them
+" Undo also works after a file was closed
 let &undodir = $HOME . '/.local/state/vim/undo'
 silent! call mkdir(&undodir, 'p', 0700)
 set undofile
-autocmd vimrc BufWritePre /tmp/*,/private/tmp/*,/dev/shm/*,*/var/folders/*
-      \ setlocal noundofile
+
+" `sudoedit` and `kubectl edit` write secrets to a temporary file and delete it
+" afterwards. Such a file gets no undo file, and Vim saves nothing to
+" ~/.viminfo, where deleted text would stay. After `:write /tmp/copy`, the
+" buffer is still the other file, so that does not count
+autocmd vimrc BufNewFile,BufReadPre,BufWritePre
+      \ {,/private}/tmp/*,{,/private}/var/tmp/*,/dev/shm/*,*/var/folders/*
+      \ if expand('<afile>:p') ==# expand('%:p') |
+      \   setlocal noundofile | set viminfo= |
+      \ endif
 
 " -- appearance ----------------------------------------------------------------
 

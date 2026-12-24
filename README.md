@@ -120,7 +120,7 @@ The links point into the checkout that runs the script, so run it from the main 
 | `F5` | Run the file, or the selected lines: `.py`, `.sh`, `.pl`, `.rb`, `.cvc3`, and `.cvcl` |
 | `F8`, `F9` | Change tabs to spaces, CRLF to LF |
 
-Undo works after a file was closed: Vim keeps the history in `~/.local/state/vim/undo`, except for files in temporary directories. On NixOS, Vim has no clipboard support, so `Space y` and `Space p` run `wl-copy` and `wl-paste`. `zsh/.zshrc` sets `EDITOR` to `vim`, so `git commit` and `gh` open Vim too.
+Undo works after a file was closed: Vim keeps the history in `~/.local/state/vim/undo`, except for files in temporary directories. `sudoedit` and `kubectl edit` put secrets in such files, so a Vim that opened one also saves nothing to `~/.viminfo`. On NixOS, Vim has no clipboard support, so `Space y` and `Space p` run `wl-copy` and `wl-paste`. `zsh/.zshrc` sets `EDITOR` to `vim`, so `git commit` and `gh` open Vim too.
 
 ## Ghostty
 `./install.sh` runs `ghostty/apply.sh`. On a machine that is already set up, run:
