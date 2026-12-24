@@ -25,8 +25,9 @@ set ttimeoutlen=50                        " Esc leaves insert mode at once
 " -- files ---------------------------------------------------------------------
 
 " The first encoding that fits the whole file wins. latin1 fits every file, so
-" it comes last
-set fileencodings=ucs-bom,utf-8,cp950,gb18030,euc-jp,latin1
+" it comes last. GB18030 and EUC-JP are left out: cp950 takes nearly all of
+" their files first, and GB18030 would also take latin1 text such as `für`
+set fileencodings=ucs-bom,utf-8,cp950,latin1
 set fileformats=unix,dos
 
 " Undo also works after a file was closed
