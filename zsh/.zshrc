@@ -73,6 +73,9 @@ export LANG="en_US.UTF-8"
 if command -v vim >/dev/null 2>&1; then
   export EDITOR=vim
 fi
+# A zsh that starts with EDITOR=vim uses vi keys. OMZL::key-bindings.zsh turns
+# them off, but zinit can fail to load it
+bindkey -e
 
 # mise: runtimes and CLI tools. Activation puts them on PATH right away, so
 # the command checks below find them
