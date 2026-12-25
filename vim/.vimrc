@@ -244,7 +244,8 @@ function! s:CycleCursorHighlight() abort
   let &cursorcolumn = l:next / 2
 endfunction
 
-" F5 runs the file, or the selected lines, in the buffers of these files only
+" F5 runs the text or the selected lines, in these files only. The interpreter
+" gets them through a pipe, so the program cannot read the keyboard
 function! s:MapRun(interpreter) abort
   execute 'nnoremap <buffer> <F5> :%write !clear;' a:interpreter . '<CR>'
   execute 'xnoremap <buffer> <F5> :write !clear;' a:interpreter . '<CR>'

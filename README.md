@@ -104,7 +104,7 @@ A file that is already at one of the paths and is a copy of the repo file become
 The links point into the checkout that runs the script, so run it from the main checkout: each script refuses to run from a worktree. The config follows the branch of that checkout. After you move the checkout to another directory, run `./link.sh`, `mise/apply.sh`, and `ghostty/apply.sh` again from the new directory, and on NixOS also `.vscode/apply_vscodium.sh`: until then the links are broken, and a new shell starts without the zsh config.
 
 ## Vim
-`vim/.vimrc` is one file without a plugin manager. The Catppuccin Mocha theme and the `gcc` commands come with Vim. An older Vim starts without them: Catppuccin needs 9.1.2111 or later, and `habamax` replaces it before that. The background is transparent, so the sprites of Ghostty show behind the text, and the terminal needs a dark theme.
+`vim/.vimrc` is one file without a plugin manager. The Catppuccin Mocha theme and the `gcc` commands come with Vim. An older Vim starts without them: Catppuccin needs 9.1.2111 or later. Before that, Vim uses `habamax`, or its default colors when it has no `habamax`, like the Vim 8.2 of Ubuntu 22.04. The background is transparent, so the sprites of Ghostty show behind the text, and the terminal needs a dark theme.
 
 | Key | What it does |
 |---|---|
@@ -112,12 +112,12 @@ The links point into the checkout that runs the script, so run it from the main 
 | `Space /` | Hide the search highlight until the next search |
 | `Space y`, `Space p` | Copy to the clipboard, paste from it. `Space y y` copies a line |
 | `Space h`, `j`, `k`, `l` | Move to the window on the left, below, above, or on the right |
-| `Ctrl-h`, `Ctrl-l` | Previous tab, next tab. `Ctrl-←` and `Ctrl-→` do the same |
+| `Ctrl-h`, `Ctrl-l` | Previous tab, next tab. `Ctrl-←` and `Ctrl-→` do the same, but by default macOS takes them to switch desktops |
 | `Ctrl-t c`, `Ctrl-t o`, `Ctrl-t k` | New tab, open a file in a new tab, close the tab |
 | `gcc`, `gc` | Comment a line, or a selection or motion. The same key removes the comment |
 | `F2`, `F4`, `F7`, `\p` | Turn the spell check, line numbers, invisible characters, or paste mode on and off |
 | `F3` | Highlight the cursor line, the column, both, or neither |
-| `F5` | Run the file, or the selected lines: `.py`, `.sh`, `.pl`, and `.rb` |
+| `F5` | Run the text, or the selected lines, without saving: `.py`, `.sh`, `.pl`, and `.rb`. The interpreter gets them through a pipe, so the program cannot read the keyboard |
 | `F8`, `F9` | Change tabs to spaces, CRLF to LF |
 
 Undo works after a file was closed: Vim keeps the history in `~/.local/state/vim/undo`, except for files in temporary directories. `sudoedit` and `kubectl edit` put secrets in temporary files, so a Vim that opened one also saves nothing to `~/.viminfo`. On NixOS, Vim has no clipboard support, so `Space y` and `Space p` run `wl-copy` and `wl-paste`. Without a clipboard they use a Vim register: on NixOS over SSH, and with the `vim` package of Debian 13, Ubuntu 24.04, or older. `zsh/.zshrc` sets `EDITOR` to `vim`, so `git commit` and `gh` open Vim too.
