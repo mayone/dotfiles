@@ -74,10 +74,13 @@ catch /E185:/
   silent! colorscheme habamax
 endtry
 
-" In vimdiff, the cursor line would hide which characters differ
+" In a diff, the cursor line would hide which characters differ. OptionSet does
+" not run for vimdiff, which sets 'diff' while Vim starts
 if &diff
   set cursorlineopt=number
 endif
+autocmd vimrc OptionSet diff
+      \ let &l:cursorlineopt = v:option_new ? 'number' : 'both'
 
 " A bar in insert mode, an underline in replace mode, and otherwise the cursor
 " that is set in the terminal
