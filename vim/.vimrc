@@ -82,11 +82,13 @@ endif
 autocmd vimrc OptionSet diff
       \ let &l:cursorlineopt = v:option_new ? 'number' : 'both'
 
-" A bar in insert mode, an underline in replace mode, and otherwise the cursor
-" that is set in the terminal
+" A bar in insert mode, an underline in replace mode, and otherwise a block. The
+" cursor that is set in the terminal comes back while Vim is not on the screen
 let &t_SI = "\<Esc>[5 q"
 let &t_SR = "\<Esc>[3 q"
-let &t_EI = "\<Esc>[0 q"
+let &t_EI = "\<Esc>[1 q"
+let &t_ti .= &t_EI
+let &t_te .= "\<Esc>[0 q"
 
 " -- text ----------------------------------------------------------------------
 
