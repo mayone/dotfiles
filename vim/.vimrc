@@ -4,7 +4,8 @@
 set encoding=utf-8
 
 " What Vim sets when there is no vimrc: syntax highlighting, the settings and
-" the indentation of each file type, and the last position in a file
+" the indentation of each file type, and the last position in a file. On macOS,
+" /usr/share/vim/vimrc sets skip_defaults_vim, and defaults.vim would do nothing
 unlet! skip_defaults_vim
 runtime defaults.vim
 
