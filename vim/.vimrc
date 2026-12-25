@@ -115,6 +115,22 @@ if has('eval')
   endfunction
   autocmd vimrc FileType nix,toml
         \ setlocal indentexpr=s:BracketIndent() indentkeys=0},0),0],!^F,o,O
+
+  " A typed `:` lines up a YAML key with the keys above it. In a block of text,
+  " such as `run: |`, that must not move a line to the left. An empty line and a
+  " typed `-`, which starts the next item of a list, still follow the YAML rules
+  function! s:YamlIndent() abort
+    let l:indent = getline(v:lnum) =~# '^\s*-\?$' ? 0 : indent(v:lnum)
+    while l:indent > 0 && search('^ \{,' . (l:indent - 1) . '}\S', 'bW')
+      if getline('.') =~# '\s[|>][-+0-9]*\%(\s\+#.*\)\?\s*$'
+        return max([indent(v:lnum), GetYAMLIndent(v:lnum)])
+      endif
+      let l:indent = indent('.')
+    endwhile
+    return GetYAMLIndent(v:lnum)
+  endfunction
+  " In Vim 9.1.0676 and older, a typed `#` moves the line too
+  autocmd vimrc FileType yaml setlocal indentexpr=s:YamlIndent() indentkeys-=0#
 endif
 
 " Enter and o in a comment start a line without a comment sign
