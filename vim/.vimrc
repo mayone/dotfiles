@@ -255,18 +255,3 @@ autocmd vimrc BufRead,BufNewFile *.pl call s:MapRun('perl')
 autocmd vimrc BufRead,BufNewFile *.py call s:MapRun('python3')
 autocmd vimrc BufRead,BufNewFile *.rb call s:MapRun('ruby')
 autocmd vimrc BufRead,BufNewFile *.sh call s:MapRun('sh')
-
-" -- binary files --------------------------------------------------------------
-
-" Show *.bin files as hex and write them back as binary. Undo can go back to the
-" bytes themselves, so `xxd -r` runs only when the buffer holds hex text
-augroup Binary
-  au!
-  au BufReadPre  *.bin setlocal binary noundofile
-  au BufReadPost *.bin if &bin | %!xxd
-  au BufReadPost *.bin set ft=xxd | endif
-  au BufWritePre *.bin if &bin && search('^\x\{8}: ', 'cnw') | %!xxd -r
-  au BufWritePre *.bin endif
-  au BufWritePost *.bin if &bin | %!xxd
-  au BufWritePost *.bin set nomod | endif
-augroup END
