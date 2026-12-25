@@ -1,273 +1,257 @@
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" General
-""""""""""""""""""""""""""""""""""""""""""""""""""
+" Linked to ~/.vimrc by link.sh. One file without a plugin manager: the color
+" scheme and the comment package come with Vim, and an older Vim skips them
 
-" Get out of vi's compatible mode
-set nocompatible
-
-" How many lines of history
-set history=500
-
-" Set to auto read when a file is changed from the outside
-"set autoread
-
-" Show commands as they are typed
-set showcmd
-
-set nomodeline
-
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" Encoding
-""""""""""""""""""""""""""""""""""""""""""""""""""
-
-" Use UTF-8
 set encoding=utf-8
 
-" Save file as UTF-8
-set fileencoding=utf-8
+" What Vim sets when there is no vimrc: syntax highlighting, the settings and
+" the indentation of each file type, and the last position in a file. On macOS,
+" /usr/share/vim/vimrc sets skip_defaults_vim, and defaults.vim would do nothing
+unlet! skip_defaults_vim
+runtime defaults.vim
 
-" List of charsets to recognize
-set fileencodings=utf-8,cp950,latin1,gbk,euc-jp,utf-16le,ucs-bom,gb2312,korea,gb18030
+let mapleader = ' '
 
-" Terminal encoding
-set termencoding=utf-8
+augroup vimrc
+  autocmd!
+augroup END
 
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" Colors and Fonts
-""""""""""""""""""""""""""""""""""""""""""""""""""
+" -- general -------------------------------------------------------------------
 
-" xterm 256 colors
-set t_Co=256
+set history=500
+set nomodeline
+set lazyredraw                            " don't redraw while running macros
+set mouse=                                " the terminal keeps the mouse
+set ttimeoutlen=50                        " Esc leaves insert mode at once
 
-" Set color scheme
-colorscheme desert
-set background=dark
+" -- files ---------------------------------------------------------------------
 
-" Enable syntax highlighting
-syntax on
+" The first encoding that fits the whole file wins. latin1 fits every file, so
+" it comes last. GB18030 and EUC-JP are left out: cp950 takes nearly all of
+" their files first, and GB18030 would also take latin1 text such as `für`
+set fileencodings=ucs-bom,utf-8,cp950,latin1
+set fileformats=unix,dos
 
-" Highlight cursor line
+" Undo also works after a file was closed
+let &undodir = $HOME . '/.local/state/vim/undo'
+silent! call mkdir(&undodir, 'p', 0700)
+set undofile
+
+" `sudoedit` and `kubectl edit` write secrets to a temporary file and delete it
+" afterwards. Such a file gets no undo file, and Vim saves nothing to
+" ~/.viminfo, where deleted text would stay. After `:write /tmp/copy`, the
+" buffer is still the other file, so that does not count
+autocmd vimrc BufNewFile,BufReadPre,BufWritePre
+      \ $TMPDIR/*,{,/private}/tmp/*,{,/private}/var/tmp/*,/dev/shm/*,
+      \*/var/folders/*
+      \ if expand('<afile>:p') ==# expand('%:p') |
+      \   setlocal noundofile | set viminfo= |
+      \ endif
+
+" -- appearance ----------------------------------------------------------------
+
+set number
 set cursorline
-highlight CursorLine cterm=none ctermbg=17
-highlight CursorColumn cterm=none ctermbg=17
-
-let g:cursorLineAndColumnState = 1
-:function ChangeCursorLineAndColumn()
-:    let g:cursorLineAndColumnState = (g:cursorLineAndColumnState + 1) % 4
-:    if g:cursorLineAndColumnState == 0
-:        set nocursorline
-:        set nocursorcolumn
-:    elseif g:cursorLineAndColumnState == 1
-:        set cursorline
-:        set nocursorcolumn
-:    elseif g:cursorLineAndColumnState == 2
-:        set nocursorline
-:        set cursorcolumn
-:    elseif g:cursorLineAndColumnState == 3
-:        set cursorline
-:        set cursorcolumn
-:    endif
-:endfunction
-
-map <F3> :call ChangeCursorLineAndColumn()<CR>
-
-" Hightlight search term
-"highlight Search term=reverse ctermbg=green ctermfg=grey
-
-" Highlight constant and comment
-hi Constant ctermfg=DarkRed
-hi Comment ctermfg=DarkGrey
-
-" ins-completion popup menu
-hi Pmenu ctermbg=DarkBlue ctermfg=Grey
-hi PmenuSel ctermbg=DarkGreen ctermfg=white
-"set pumheight=16
-
-" Line number
-set nu
-highlight LineNr term=bold cterm=NONE ctermfg=darkgrey ctermbg=none gui=NONE guifg=DarkGrey guibg=NONE 
-map <F4> :set number!<CR><Bar>:echo "Line Number: " . strpart("OffOn", 3 * &number, 3)<CR>
-
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" File formats
-""""""""""""""""""""""""""""""""""""""""""""""""""
-
-set fileformat=unix
-set fileformats=unix
-
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" Filetypes
-""""""""""""""""""""""""""""""""""""""""""""""""""
-
-filetype on
-"filetype plugin on
-
-augroup filetypedetect
-  au! BufRead,BufNewFile *.spt setfiletype snippet
-augroup END 
-
-autocmd Filetype cpp,c,java,cs set omnifunc=cppcomplete#Complete 
-
-" For txl syntax highlighting
-au BufNewFile,BufRead *.Txl,*.txl,*.Grammar,*.grammar,*.Rules,*.rules,*.Module,*.module,*.Mod,*.mod,*.Grm,*.grm,*.Rul,*.rul set ft=txl
-
-" Python related
-au BufRead,BufNewFile *.py set ai et nu sw=4 ts=4 tw=79 expandtab
-autocmd BufRead,BufNewFile *.py map <F5> :% w !python<CR>
-autocmd BufRead,BufNewFile *.py vmap <F5> :w !python<CR>
-
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" Interface
-""""""""""""""""""""""""""""""""""""""""""""""""""
-
-" Turn on wild menu
-set wildmenu
-
-" Show current position
-set ruler
-
-" Don't redraw while running macros (faster)
-set lazyredraw
-
-" Set backspace
-set backspace=indent,eol,start
-
-" Set '\p' as paste toggle
-set pastetoggle=<leader>p
-
-" Show matching brackets
-set showmatch
-
-" Ruler
 set colorcolumn=80
-highlight ColorColumn ctermbg=darkGrey
-"highlight OverLength ctermbg=red ctermfg=white guibg=#592929
-"match OverLength /\%81v.\+/
-
-" Status line
 set laststatus=2
+set showmatch                             " jump to the matching bracket
+set listchars=eol:$,tab:>-,space:.,trail:~,extends:>,precedes:<
 
-" Mouse
-"set mouse=a
+if has('termguicolors') && $COLORTERM =~# '^\(truecolor\|24bit\)$'
+  set termguicolors
+endif
 
-" Jump to the last position when reopening a file
-au BufReadPost * if line("'\"") >= 1 && line("'\"") <= line("$") | exe "normal! g`\"" | endif
+" A transparent background shows the sprites that Ghostty draws behind the text.
+" On it, Catppuccin's own status line and line numbers are hard to see
+autocmd vimrc ColorScheme * highlight Normal ctermbg=NONE guibg=NONE
+autocmd vimrc ColorScheme catppuccin
+      \ highlight StatusLine ctermbg=237 guibg=#313244 |
+      \ highlight LineNr ctermfg=243 guifg=#6c7086
 
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" Search
-""""""""""""""""""""""""""""""""""""""""""""""""""
+" Catppuccin Mocha, like tmux/.tmux.conf. Vim includes it since 9.1.2111
+set background=dark
+try
+  colorscheme catppuccin
+catch /E185:/
+  silent! colorscheme habamax
+endtry
 
-" Ignore case
-set ignorecase
+" In a diff, the cursor line would hide which characters differ. OptionSet does
+" not run for vimdiff, which sets 'diff' while Vim starts
+if &diff
+  set cursorlineopt=number
+endif
+autocmd vimrc OptionSet diff
+      \ let &l:cursorlineopt = v:option_new ? 'number' : 'both'
 
-" Smart case
-set smartcase
+" A bar in insert mode, an underline in replace mode, and otherwise a block. The
+" cursor that is set in the terminal comes back while Vim is not on the screen
+let &t_SI = "\<Esc>[5 q"
+let &t_SR = "\<Esc>[3 q"
+let &t_EI = "\<Esc>[1 q"
+let &t_ti .= &t_EI
+let &t_te .= "\<Esc>[0 q"
 
-" Show first match
-set incsearch
+" -- text ----------------------------------------------------------------------
 
-" Highlight search results
-set hlsearch
+" 2 spaces, like editor.tabSize in .vscode/settings.json. The file type changes
+" it where the language has its own rule, such as Python, Go, and Makefiles
+set expandtab shiftwidth=2 softtabstop=-1
+set tabstop=4
+set autoindent
+set copyindent                            " a new line copies tabs as tabs
+autocmd vimrc FileType python setlocal textwidth=79
 
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" Tabs
-""""""""""""""""""""""""""""""""""""""""""""""""""
+" A file keeps its tabs when more of its lines start with a tab than with spaces
+autocmd vimrc BufReadPost *
+      \ if searchcount({'pattern': '^\t', 'maxcount': 0}).total
+      \     > searchcount({'pattern': '^  ', 'maxcount': 0}).total |
+      \   setlocal noexpandtab shiftwidth=0 softtabstop=0 |
+      \ endif
+" In a .tsv file, tabs separate the columns
+autocmd vimrc BufRead,BufNewFile *.tsv setlocal noexpandtab softtabstop=0
 
-" Tabs
-nmap <C-T>c :tabnew<CR>
-nmap <C-T>k :tabclose<CR>
-nmap <C-T>o :tabnew
-nmap <C-H> :tabprev<CR>
-nmap <C-L> :tabnext<CR>
-nmap <C-left> :tabprev<CR>
-nmap <C-right> :tabnext<CR>
-imap <ESC><C-Left> :tabprev<CR>
-imap <ESC><C-Right> :tabnext<CR>
-nmap [D :tabprev<CR>
-nmap [C :tabnext<CR>
-imap [D <ESC>:tabprev<CR>
-imap [C <ESC>:tabnext<CR>
+" Vim has no indentation rules for Nix and TOML. A line after an open bracket
+" gets one more level, and a line that starts with a closing bracket one less.
+" With the default indentkeys, a `#` before a line would also move that line
+if has('eval')
+  function! s:BracketIndent() abort
+    let l:above = prevnonblank(v:lnum - 1)
+    return indent(l:above)
+          \ + (getline(l:above) =~# '[[({]\s*\(#.*\)\?$' ? shiftwidth() : 0)
+          \ - (getline(v:lnum) =~# '^\s*[])}]' ? shiftwidth() : 0)
+  endfunction
+  autocmd vimrc FileType nix,toml
+        \ setlocal indentexpr=s:BracketIndent() indentkeys=0},0),0],!^F,o,O
 
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" Folding
-""""""""""""""""""""""""""""""""""""""""""""""""""
-set foldenable
-"set foldcolumn=5
+  " A typed `:` lines up a YAML key with the keys above it. In a block of text,
+  " such as `run: |`, that must not move a line to the left. An empty line and a
+  " typed `-`, which starts the next item of a list, still follow the YAML rules
+  function! s:YamlIndent() abort
+    let l:indent = getline(v:lnum) =~# '^\s*-\?$' ? 0 : indent(v:lnum)
+    while l:indent > 0 && search('^ \{,' . (l:indent - 1) . '}\S', 'bW')
+      if getline('.') =~# '\s[|>][-+0-9]*\%(\s\+#.*\)\?\s*$'
+        return max([indent(v:lnum), GetYAMLIndent(v:lnum)])
+      endif
+      let l:indent = indent('.')
+    endwhile
+    return GetYAMLIndent(v:lnum)
+  endfunction
+  " In Vim 9.1.0676 and older, a typed `#` moves the line too
+  autocmd vimrc FileType yaml setlocal indentexpr=s:YamlIndent() indentkeys-=0#
+endif
+
+" Enter and o in a comment start a line without a comment sign
+autocmd vimrc FileType * setlocal formatoptions-=r formatoptions-=o
+
 set foldmethod=indent
 set foldlevelstart=999
-highlight Folded ctermbg=none ctermfg=grey
-highlight FoldColumn ctermbg=none ctermfg=white
-"nnoremap <SPACE> @=((foldclosed(line('.')) < 0) ? 'zc' : 'zo')<CR>
 
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" Text
-""""""""""""""""""""""""""""""""""""""""""""""""""
+set spelllang=en,cjk                      " cjk: don't mark Chinese as an error
 
-set autoindent
-set cindent
+" -- search --------------------------------------------------------------------
 
-set showmode
+set hlsearch
+set ignorecase
+set smartcase                             " a capital letter makes case count
 
-set tabstop=4
-set shiftwidth=4
+" -- clipboard -----------------------------------------------------------------
 
-"set nowrap
+" The Vim of NixOS has no clipboard support, so the registers + and * go through
+" wl-clipboard
+if !has('clipboard') && has('clipboard_provider')
+      \ && !empty($WAYLAND_DISPLAY) && executable('wl-copy')
+  function! s:Copy(register, type, lines) abort
+    let l:end = a:type ==# 'V' ? [''] : []
+    silent let l:error = system('wl-copy --type text/plain', a:lines + l:end)
+    if v:shell_error
+      echohl ErrorMsg | echomsg 'Not copied:' trim(l:error) | echohl None
+    endif
+  endfunction
 
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" Spell check
-""""""""""""""""""""""""""""""""""""""""""""""""""
+  function! s:Paste(register) abort
+    silent let l:text = system('wl-paste --no-newline --type text')
+    if v:shell_error
+      return ['v', []]
+    endif
+    let l:lines = split(l:text, "\n", 1)
+    if len(l:lines) > 1 && empty(l:lines[-1])
+      return ['V', l:lines[:-2]]
+    endif
+    return ['v', l:lines]
+  endfunction
 
-" Set spelling check
-set spelllang=en
-map <F2> :set spell!<CR><Bar>:echo "Spell check: " . strpart("OffOn", 3 * &spell, 3)<CR>
+  let v:clipproviders['wl_clipboard'] = {
+        \ 'copy': {'+': function('s:Copy'), '*': function('s:Copy')},
+        \ 'paste': {'+': function('s:Paste'), '*': function('s:Paste')},
+        \ }
+  set clipmethod=wl_clipboard
+endif
 
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" List mode
-""""""""""""""""""""""""""""""""""""""""""""""""""
+" -- keys ----------------------------------------------------------------------
 
-set listchars=eol:$,tab:>-,space:.,trail:~,extends:>,precedes:<
-map <F7> :set list!<CR><Bar>:echo "Unprintable characters display: " . strpart("OffOn", 3 * &list, 3)<CR>
+nnoremap <leader>w :write<CR>
+nnoremap <leader>q :quit<CR>
+nnoremap <silent> <leader>/ :nohlsearch<CR>
 
-highlight DiffAdd cterm=none ctermfg=black ctermbg=Green gui=none guifg=black guibg=Green
-highlight DiffDelete cterm=none ctermfg=black ctermbg=Red gui=none guifg=black guibg=Red
-highlight DiffChange cterm=none ctermfg=black ctermbg=Yellow gui=none guifg=black guibg=Yellow
-highlight DiffText cterm=none ctermfg=black ctermbg=Magenta gui=none guifg=black guibg=Magenta
+" Copy to the clipboard and paste from it. Where Vim has no clipboard, `"+`
+" would fail and the keys after it would change the file, so use the default
+" register
+if has('clipboard') || exists('*s:Copy')
+  nnoremap <leader>y "+y
+  xnoremap <leader>y "+y
+  nnoremap <leader>p "+p
+  xnoremap <leader>p "+p
+else
+  nnoremap <leader>y y
+  xnoremap <leader>y y
+  nnoremap <leader>p p
+  xnoremap <leader>p p
+endif
 
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" Convert tabs to spaces
-""""""""""""""""""""""""""""""""""""""""""""""""""
+" Move between windows, with the keys that move between tmux panes
+nnoremap <leader>h <C-W>h
+nnoremap <leader>j <C-W>j
+nnoremap <leader>k <C-W>k
+nnoremap <leader>l <C-W>l
 
-map <F8> :set expandtab<CR><Bar>:retab<CR>
+" Tabs
+nnoremap <C-T>c :tabnew<CR>
+nnoremap <C-T>k :tabclose<CR>
+nnoremap <C-T>o :tabnew<Space>
+nnoremap <C-H> gT
+nnoremap <C-L> gt
+nnoremap <C-Left> gT
+nnoremap <C-Right> gt
 
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" Remove symbol '^M' (Ctrl+V, Ctrl+M)
-""""""""""""""""""""""""""""""""""""""""""""""""""
+" Toggles
+nnoremap <F2> :set spell! spell?<CR>
+nnoremap <silent> <F3> :call <SID>CycleCursorHighlight()<CR>
+nnoremap <F4> :set number! number?<CR>
+nnoremap <F7> :set list! list?<CR>
+nnoremap \p :set paste! paste?<CR>
 
-map <F9> :%s/\r//g<CR>
+" Tabs to spaces, and CRLF to LF
+nnoremap <F8> :set expandtab <Bar> retab<CR>
+nnoremap <F9> :set fileformat=unix <Bar> keeppatterns %s/\r//ge<CR>
 
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" Run script
-""""""""""""""""""""""""""""""""""""""""""""""""""
+" gcc comments a line, gc a selection or a motion
+silent! packadd! comment
 
-autocmd BufRead,BufNewFile *.cvc3	map <F5> :% w !clear; cvc3<CR>
-autocmd BufRead,BufNewFile *.cvcl	map <F5> :% w !clear; cvcl<CR>
-autocmd BufRead,BufNewFile *.pl		map <F5> :% w !clear; perl<CR>
-autocmd BufRead,BufNewFile *.py		map <F5> :% w !clear; python<CR>
-autocmd BufRead,BufNewFile *.rb		map <F5> :% w !clear; ruby<CR>
-autocmd BufRead,BufNewFile *.sh		map <F5> :% w !clear; sh<CR>
+" Highlight the cursor line, the column, both, or neither
+function! s:CycleCursorHighlight() abort
+  let l:next = (&cursorline + 2 * &cursorcolumn + 1) % 4
+  let &cursorline = l:next % 2
+  let &cursorcolumn = l:next / 2
+endfunction
 
-""""""""""""""""""""""""""""""""""""""""""""""""""
-" Edit Binary
-""""""""""""""""""""""""""""""""""""""""""""""""""
+" F5 runs the text or the selected lines, in these files only. The interpreter
+" gets them through a pipe, so the program cannot read the keyboard
+function! s:MapRun(interpreter) abort
+  execute 'nnoremap <buffer> <F5> :%write !clear;' a:interpreter . '<CR>'
+  execute 'xnoremap <buffer> <F5> :write !clear;' a:interpreter . '<CR>'
+endfunction
 
-" vim -b : edit binary using xxd-format!
-augroup Binary
-  au!
-  au BufReadPre  *.bin let &bin=1
-  au BufReadPost *.bin if &bin | %!xxd
-  au BufReadPost *.bin set ft=xxd | endif
-  au BufWritePre *.bin if &bin | %!xxd -r
-  au BufWritePre *.bin endif
-  au BufWritePost *.bin if &bin | %!xxd
-  au BufWritePost *.bin set nomod | endif
-augroup END
+autocmd vimrc BufRead,BufNewFile *.pl call s:MapRun('perl')
+autocmd vimrc BufRead,BufNewFile *.py call s:MapRun('python3')
+autocmd vimrc BufRead,BufNewFile *.rb call s:MapRun('ruby')
+autocmd vimrc BufRead,BufNewFile *.sh call s:MapRun('sh')
