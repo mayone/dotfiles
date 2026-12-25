@@ -249,8 +249,6 @@ function! s:MapRun(interpreter) abort
   execute 'xnoremap <buffer> <F5> :write !clear;' a:interpreter . '<CR>'
 endfunction
 
-autocmd vimrc BufRead,BufNewFile *.cvc3 call s:MapRun('cvc3')
-autocmd vimrc BufRead,BufNewFile *.cvcl call s:MapRun('cvcl')
 autocmd vimrc BufRead,BufNewFile *.pl call s:MapRun('perl')
 autocmd vimrc BufRead,BufNewFile *.py call s:MapRun('python3')
 autocmd vimrc BufRead,BufNewFile *.rb call s:MapRun('ruby')

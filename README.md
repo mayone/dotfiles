@@ -117,7 +117,7 @@ The links point into the checkout that runs the script, so run it from the main 
 | `gcc`, `gc` | Comment a line, or a selection or motion. The same key removes the comment |
 | `F2`, `F4`, `F7`, `\p` | Turn the spell check, line numbers, invisible characters, or paste mode on and off |
 | `F3` | Highlight the cursor line, the column, both, or neither |
-| `F5` | Run the file, or the selected lines: `.py`, `.sh`, `.pl`, `.rb`, `.cvc3`, and `.cvcl` |
+| `F5` | Run the file, or the selected lines: `.py`, `.sh`, `.pl`, and `.rb` |
 | `F8`, `F9` | Change tabs to spaces, CRLF to LF |
 
 Undo works after a file was closed: Vim keeps the history in `~/.local/state/vim/undo`, except for files in temporary directories. `sudoedit` and `kubectl edit` put secrets in temporary files, so a Vim that opened one also saves nothing to `~/.viminfo`. On NixOS, Vim has no clipboard support, so `Space y` and `Space p` run `wl-copy` and `wl-paste`. Without a clipboard they use a Vim register: on NixOS over SSH, and with the `vim` package of Debian 13, Ubuntu 24.04, or older. `zsh/.zshrc` sets `EDITOR` to `vim`, so `git commit` and `gh` open Vim too.
