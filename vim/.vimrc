@@ -40,7 +40,8 @@ set undofile
 " ~/.viminfo, where deleted text would stay. After `:write /tmp/copy`, the
 " buffer is still the other file, so that does not count
 autocmd vimrc BufNewFile,BufReadPre,BufWritePre
-      \ {,/private}/tmp/*,{,/private}/var/tmp/*,/dev/shm/*,*/var/folders/*
+      \ $TMPDIR/*,{,/private}/tmp/*,{,/private}/var/tmp/*,/dev/shm/*,
+      \*/var/folders/*
       \ if expand('<afile>:p') ==# expand('%:p') |
       \   setlocal noundofile | set viminfo= |
       \ endif
